@@ -21,7 +21,8 @@ fi
 
 BRANCH="$(git branch --show-current)"
 [[ -n "$BRANCH" ]] || die "Check out a branch before releasing"
-[[ -z "$(git status --porcelain)" ]] || die "Commit or stash changes before releasing"
+DIRTY_FILES="$(git status --porcelain | awk 'substr($0, 4) !~ /(^|\/)\.DS_Store$/')"
+[[ -z "$DIRTY_FILES" ]] || die "Commit or stash changes before releasing"
 
 CURRENT_VERSION="$(tr -d '[:space:]' < VERSION)"
 [[ "$CURRENT_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "VERSION must contain MAJOR.MINOR.PATCH"
