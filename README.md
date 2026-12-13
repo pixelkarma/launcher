@@ -34,7 +34,7 @@ Choose **Launcher** as the Home app when Android asks, or open the app's **Set a
 
 Open Settings and tap **Check for updates**. This is a manual check; the app does not check in the background. If a newer GitHub Release is available, the control changes to **Update to x.y.z**. Tap it to download the APK and open Android's installer. Android displays its confirmation before replacing the installed app.
 
-The updater reads public releases from `pixelkarma/launcher`, so the GitHub repository and its releases must be publicly accessible. Android only accepts an update signed with the same key as the installed app. Releases from `release.sh` use this Mac's debug key; keep `~/.android/debug.keystore` and publish releases from the same Mac. GrapheneOS may ask you to allow Launcher to install apps the first time.
+The updater reads a small manifest from the public `github.com/pixelkarma/launcher` release-download URL, then verifies the APK's SHA-256 before opening Android's installer. The repository and releases must be publicly accessible. Android only accepts an update signed with the same key as the installed app. Releases from `release.sh` use this Mac's debug key; keep `~/.android/debug.keystore` and publish releases from the same Mac. GrapheneOS may ask you to allow Launcher to install apps the first time.
 
 ## Publish a release
 
@@ -51,7 +51,7 @@ Commit or stash all changes, then run:
 ./release.sh
 ```
 
-The script increments the patch version in `VERSION` (for example, `0.2.0` to `0.2.1`), builds the APK, writes a SHA-256 checksum, commits the new version, creates and pushes the version tag, pushes the branch, and publishes the APK as a GitHub Release. The app's manual update check uses the latest published release. Review the generated release notes on GitHub after publishing.
+The script increments the patch version in `VERSION` (for example, `0.2.0` to `0.2.1`), builds the APK, writes a SHA-256 checksum and update manifest, commits the new version, creates and pushes the version tag, pushes the branch, and publishes the APK and update files as a GitHub Release. The app's manual update check uses the latest published release. Review the generated release notes on GitHub after publishing.
 
 ## Fonts
 

@@ -59,6 +59,16 @@ APK_SOURCE="$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 APK_ASSET="$OUTPUT_DIR/Launcher-$TAG.apk"
 cp "$APK_SOURCE" "$APK_ASSET"
 (cd "$OUTPUT_DIR" && shasum -a 256 "$(basename "$APK_ASSET")" > SHA256SUMS.txt)
+APK_HASH="$(shasum -a 256 "$APK_ASSET" | cut -d ' ' -f 1)"
+UPDATE_MANIFEST="$OUTPUT_DIR/update.json"
+cat > "$UPDATE_MANIFEST" <<EOF
+{
+  "version": "$NEXT_VERSION",
+  "apk_name": "Launcher-$TAG.apk",
+  "apk_url": "https://github.com/$REPOSITORY/releases/download/$TAG/Launcher-$TAG.apk",
+  "sha256": "$APK_HASH"
+}
+EOF
 
 git add VERSION
 git commit -m "Release $TAG"
@@ -70,6 +80,7 @@ git push origin "$TAG"
 gh release create "$TAG" \
     "$APK_ASSET" \
     "$OUTPUT_DIR/SHA256SUMS.txt" \
+    "$UPDATE_MANIFEST" \
     --repo "$REPOSITORY" \
     --verify-tag \
     --title "Launcher $TAG" \

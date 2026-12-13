@@ -111,7 +111,7 @@ class MainActivity : Activity() {
     private var updateAvailable: ReleaseInfo? = null
 
     private data class Launchable(val label: String, val packageName: String, val activity: String, val system: Boolean)
-    private data class ReleaseInfo(val version: String, val apkName: String, val apkUrl: String, val checksumUrl: String)
+    private data class ReleaseInfo(val version: String, val apkName: String, val apkUrl: String, val sha256: String)
     private data class DragPayload(var rootItemId: String? = null, var sourceFolderId: String? = null, var packageName: String? = null)
     private data class HomeItem(val id: String, var title: String, var packageName: String? = null, val children: MutableList<String> = mutableListOf()) {
         val folder: Boolean get() = packageName == null
@@ -880,25 +880,22 @@ class MainActivity : Activity() {
         render()
         updateExecutor.execute {
             try {
-                val connection = (URL("https://api.github.com/repos/pixelkarma/launcher/releases/latest").openConnection() as HttpURLConnection).apply {
+                val connection = (URL("https://github.com/pixelkarma/launcher/releases/latest/download/update.json").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 15_000
-                    setRequestProperty("Accept", "application/vnd.github+json")
                     setRequestProperty("User-Agent", "Launcher")
                 }
                 val release = connection.inputStream.bufferedReader().use { reader ->
                     val json = JSONObject(reader.readText())
-                    val tag = json.getString("tag_name").removePrefix("v")
-                    val assets = json.getJSONArray("assets").let { array -> (0 until array.length()).map { array.getJSONObject(it) } }
-                    val apkAsset = assets.firstOrNull { it.optString("name").endsWith(".apk", ignoreCase = true) }
-                        ?: throw IllegalStateException("The latest release has no APK attached")
-                    val checksumAsset = assets.firstOrNull { it.optString("name") == "SHA256SUMS.txt" }
-                        ?: throw IllegalStateException("The release has no SHA-256 checksum file")
+                    val apkUrl = json.getString("apk_url")
+                    if (!apkUrl.startsWith("https://github.com/pixelkarma/launcher/releases/download/")) {
+                        throw IllegalStateException("The update manifest has an invalid APK link")
+                    }
                     ReleaseInfo(
-                        tag,
-                        apkAsset.getString("name"),
-                        apkAsset.getString("browser_download_url"),
-                        checksumAsset.getString("browser_download_url")
+                        json.getString("version"),
+                        json.getString("apk_name"),
+                        apkUrl,
+                        json.getString("sha256")
                     )
                 }.also { connection.disconnect() }
                 val installed = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
@@ -948,20 +945,9 @@ class MainActivity : Activity() {
                 connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
                 connection.disconnect()
                 if (apk.length() == 0L) throw IllegalStateException("The downloaded APK is empty")
-                val checksumConnection = (URL(release.checksumUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15_000
-                    readTimeout = 15_000
-                    setRequestProperty("User-Agent", "Launcher")
-                }
-                val checksumText = checksumConnection.inputStream.bufferedReader().use { it.readText() }
-                checksumConnection.disconnect()
-                val expectedHash = checksumText.lineSequence().mapNotNull { line ->
-                    val fields = line.trim().split(Regex("\\s+"), limit = 2)
-                    if (fields.size == 2 && fields[1].trimStart('*') == release.apkName) fields[0].lowercase(Locale.ROOT) else null
-                }.firstOrNull() ?: throw IllegalStateException("No checksum found for the APK")
                 val actualHash = MessageDigest.getInstance("SHA-256").digest(apk.readBytes())
                     .joinToString("") { byte -> "%02x".format(byte) }
-                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                if (!actualHash.equals(release.sha256, ignoreCase = true)) {
                     apk.delete()
                     throw IllegalStateException("The APK checksum does not match")
                 }
