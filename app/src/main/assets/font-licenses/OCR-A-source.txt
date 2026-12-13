@@ -1,0 +1,9 @@
+OCR-A font attribution
+
+Source: Tsukurimashou Project, OCR A and OCR B, version 0.3.1
+https://tsukurimashou.org/ocr.php.en
+
+The project describes its OCR fonts as freely usable, including in commercial
+applications. The project's own contributions are public domain; other
+contributors retain their respective licensed copyright claims.
+
