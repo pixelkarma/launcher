@@ -27,12 +27,14 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.text.Editable
 import android.text.SpannableString
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.style.RelativeSizeSpan
 import android.widget.Button
@@ -98,6 +100,29 @@ class MainActivity : Activity() {
     private var themeId = "dusk"
     private var swipeLeft = ""
     private var swipeRight = ""
+    private var reordering = false
+    private val reorderRows = mutableListOf<ReorderRow>()
+    private val pageLocation = IntArray(2)
+    private val scrollLocation = IntArray(2)
+    private var dragCandidate: ReorderRow? = null
+    private var drag: HomeDrag? = null
+    private val dropLine = GradientDrawable().apply { setColor(Color.WHITE); alpha = 150 }
+    private val scrollDrag = object : Runnable {
+        override fun run() {
+            val current = drag ?: return
+            scroller.getLocationOnScreen(scrollLocation)
+            val y = current.pointerY - scrollLocation[1]
+            val step = when {
+                y < dp(72) -> -dp(8)
+                y > scroller.height - dp(72) -> dp(8)
+                else -> return
+            }
+            val previous = scroller.scrollY
+            scroller.scrollBy(0, step)
+            updateDrag(current)
+            if (scroller.scrollY != previous) ui.postDelayed(this, 16)
+        }
+    }
     private var pressY = 0f
     private var pressX = 0f
     private var liveClockView: TextView? = null
@@ -109,9 +134,23 @@ class MainActivity : Activity() {
 
     private data class Launchable(val label: String, val packageName: String, val activity: String, val system: Boolean)
     private data class ReleaseInfo(val version: String, val apkName: String, val apkUrl: String, val sha256: String)
-    private data class HomeItem(val id: String, var title: String, var packageName: String? = null, val children: MutableList<String> = mutableListOf()) {
+    private data class HomeItem(
+        val id: String,
+        var title: String,
+        var packageName: String? = null,
+        val children: MutableList<String> = mutableListOf(),
+        val childTitles: MutableMap<String, String> = mutableMapOf()
+    ) {
         val folder: Boolean get() = packageName == null
     }
+    private data class ReorderRow(val item: HomeItem, val childIndex: Int?, val view: View)
+    private data class DropPosition(val folder: HomeItem?, val index: Int, val lineY: Int)
+    private data class HomeDrag(
+        val source: ReorderRow,
+        val touchOffset: Float,
+        var pointerY: Float,
+        var destination: DropPosition? = null
+    )
     private enum class Screen { HOME, DRAWER, SETTINGS }
     data class Theme(val id: String, val name: String, val colors: List<Int>, val solid: Boolean = false)
 
@@ -206,6 +245,8 @@ class MainActivity : Activity() {
         ui.removeCallbacks(ticker)
         backdrop.setAnimationAllowed(false)
         hideDrawerKeyboard()
+        reordering = false
+        clearReorderViews()
         screen = Screen.HOME
         openFolder = null
         activeMenu = null
@@ -230,7 +271,11 @@ class MainActivity : Activity() {
             pressY = event.rawY
             pressX = event.rawX
         }
+        if (screen == Screen.HOME && reordering) {
+            return dispatchReorderTouch(event)
+        }
         val handled = super.dispatchTouchEvent(event)
+        if (reordering) return handled
         if (event.actionMasked == MotionEvent.ACTION_UP) {
             val dy = event.rawY - pressY
             val dx = event.rawX - pressX
@@ -253,6 +298,7 @@ class MainActivity : Activity() {
 
     override fun onBackPressed() {
         when {
+            reordering -> finishReordering()
             settingsMenu != null -> { settingsMenu = null; render() }
             activeMenu != null -> { activeMenu = null; render() }
             screen == Screen.SETTINGS -> { screen = Screen.HOME; render() }
@@ -264,6 +310,7 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        clearReorderViews()
         page.removeAllViews()
         page.gravity = when (alignment) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
         when (screen) {
@@ -294,7 +341,7 @@ class MainActivity : Activity() {
             isFocusable = false
         }
         header.setOnLongClickListener {
-            screen = Screen.SETTINGS; activeMenu = null; settingsMenu = null; render()
+            if (!reordering) { screen = Screen.SETTINGS; activeMenu = null; settingsMenu = null; render() }
             true
         }
         liveClockView = clockText
@@ -325,22 +372,24 @@ class MainActivity : Activity() {
         if (clockType == 0) header.addView(date)
         page.addView(header, LinearLayout.LayoutParams(-1, -2))
         refreshClockText(clockText, date, if (clockType > 0) batteryDate else null)
-        if (openFolder == null) {
-            home.forEach { item -> addHomeItem(item) }
-        } else {
-            home.forEach { item ->
-                val isOpenFolder = item.id == openFolder
-                if (isOpenFolder) addHomeItem(item)
-                else addHomeItem(item, forcedAlpha = .5f)
-                if (isOpenFolder) {
-                    item.children.forEach { pkg ->
-                        apps.firstOrNull { it.packageName == pkg }?.let { child -> addFolderChildRow(item, child) }
-                    }
+        home.forEach { item ->
+            addHomeItem(item)
+            if (item.id == openFolder) {
+                item.children.forEachIndexed { index, pkg ->
+                    apps.firstOrNull { it.packageName == pkg }?.let { child -> addFolderChildRow(item, child, index) }
                 }
             }
         }
-        if (activeMenu != null) { /* Menu rows are rendered inline from addHomeItem. */ }
         page.addView(View(this), LinearLayout.LayoutParams(1, dp(14)))
+        if (reordering) {
+            val done = text("Done", listTextSize()).apply {
+                setPadding(dp(4), dp(10), dp(4), dp(16))
+                setOnClickListener { finishReordering() }
+            }
+            page.addView(done)
+            attachBackgroundClick()
+            return
+        }
         val plus = text("+", max(20f, listTextSize()), alpha = if (activeMenu != null || openFolder != null) .5f else 1f).apply { setPadding(0, dp(4), 0, dp(12)) }
         plus.setOnClickListener {
             if (activeMenu != null || openFolder != null) { closeTransient(); return@setOnClickListener }
@@ -354,13 +403,18 @@ class MainActivity : Activity() {
         attachBackgroundClick()
     }
 
-    private fun addHomeItem(item: HomeItem, forcedAlpha: Float? = null) {
+    private fun addHomeItem(item: HomeItem) {
         val selected = activeMenu == item.id
-        val dim = forcedAlpha ?: when { activeMenu != null && !selected -> .5f; openFolder != null && openFolder != item.id -> .5f; else -> 1f }
-        val label = text(item.title, listTextSize(), font = listFont).apply {
+        val dim = when { reordering -> 1f; activeMenu != null && !selected -> .5f; openFolder != null && openFolder != item.id -> .5f; else -> 1f }
+        val title = if (item.folder) {
+            val name = item.title.trimEnd()
+            if (name.endsWith("…") || name.endsWith("...")) name else "$name…"
+        } else item.title
+        val label = text(title, listTextSize(), font = listFont).apply {
             setPadding(dp(4), verticalRowPadding(), dp(4), verticalRowPadding())
             gravity = alignmentGravity()
             isSingleLine = true
+            if (item.folder) ellipsize = TextUtils.TruncateAt.END
             minHeight = dp(50)
             isClickable = false
             isFocusable = false
@@ -368,16 +422,18 @@ class MainActivity : Activity() {
         val row = createHomeHitArea(label)
         row.alpha = dim
         row.setOnClickListener {
-            if (activeMenu != null || addMenu) closeTransient()
+            if (reordering) {
+                if (item.folder) toggleFolder(item)
+            } else if (activeMenu != null || addMenu) closeTransient()
             else if (!item.folder && openFolder != null) { openFolder = null; render() }
             else if (!item.folder) apps.firstOrNull { it.packageName == item.packageName }?.let(::launch)
-            else { openFolder = if (openFolder == item.id) null else item.id; render() }
+            else toggleFolder(item)
         }
         row.setOnLongClickListener {
-            if (screen == Screen.HOME) { activeMenu = item.id; openFolder = null; addMenu = false; render() }
+            if (screen == Screen.HOME && !reordering) { activeMenu = item.id; openFolder = null; addMenu = false; render() }
             true
         }
-        page.addView(row, LinearLayout.LayoutParams(-2, -2))
+        addHomeRow(row, label, item)
         if (selected) {
             val actions = if (item.folder) listOf(
                 "Rename" to { renameItem(item) }, "Remove" to { confirmRemove(item) }, "Add" to { chooseApp("Add app to ${item.title}") { app -> if (item.children.none { it == app.packageName }) item.children.add(app.packageName); saveState(); activeMenu = item.id; render() } }
@@ -388,12 +444,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addFolderChildRow(folder: HomeItem, app: Launchable) {
-        val id = "child:${app.packageName}"
+    private fun addFolderChildRow(folder: HomeItem, app: Launchable, index: Int) {
+        val id = "child:${folder.id}:$index"
         val selected = activeMenu == id
         val alpha = if (activeMenu != null && !selected) .5f else 1f
-        val label = text(displayLabel(app), listTextSize(), font = listFont).apply {
-            setPadding(if (alignment == 0) dp(20) else dp(4), verticalRowPadding(), if (alignment == 2) dp(20) else dp(4), verticalRowPadding())
+        val label = text(folder.childTitles[app.packageName] ?: displayLabel(app), listTextSize(), font = listFont).apply {
+            val left = when (alignment) { 0 -> dp(20); 1 -> dp(36); else -> dp(4) }
+            val right = if (alignment == 2) dp(20) else dp(4)
+            setPadding(left, verticalRowPadding(), right, verticalRowPadding())
             minHeight = dp(50)
             gravity = alignmentGravity()
             isClickable = false
@@ -402,23 +460,181 @@ class MainActivity : Activity() {
         val row = createHomeHitArea(label)
         row.alpha = alpha
         row.setOnClickListener {
+            if (reordering) return@setOnClickListener
             if (activeMenu != null || addMenu) { activeMenu = null; render() }
             else if (alpha < 1f) { activeMenu = null; render() }
             else launch(app)
         }
-        row.setOnLongClickListener { activeMenu = id; addMenu = false; render(); true }
-        page.addView(row, LinearLayout.LayoutParams(-2, -2))
+        row.setOnLongClickListener { if (!reordering) { activeMenu = id; addMenu = false; render() }; true }
+        addHomeRow(row, label, folder, index)
         if (selected) {
             addMenuWithTween(horizontalActions(listOf(
-                "Rename" to { renameApp(app) },
+                "Rename" to { renameApp(app, folder) },
                 "Change app" to { chooseApp("Replace ${displayLabel(app)}") { replacement ->
-                    val index = folder.children.indexOf(app.packageName)
-                    if (index >= 0) folder.children[index] = replacement.packageName
+                    folder.children[index] = replacement.packageName
+                    if (app.packageName !in folder.children) folder.childTitles.remove(app.packageName)
                     activeMenu = null; saveState(); render()
                 } },
-                "Remove" to { folder.children.remove(app.packageName); activeMenu = null; saveState(); render() }
+                "Remove" to {
+                    folder.children.removeAt(index)
+                    if (app.packageName !in folder.children) folder.childTitles.remove(app.packageName)
+                    activeMenu = null; saveState(); render()
+                }
             )))
         }
+    }
+
+    private fun toggleFolder(item: HomeItem) {
+        openFolder = if (openFolder == item.id) null else item.id
+        render()
+    }
+
+    private fun finishReordering() {
+        reordering = false
+        render()
+    }
+
+    private fun addHomeRow(view: View, label: TextView, item: HomeItem, childIndex: Int? = null) {
+        page.addView(view, LinearLayout.LayoutParams(-2, -2))
+        if (reordering) {
+            label.setShadowLayer(dp(8).toFloat(), 0f, 0f, 0xffa9b6ff.toInt())
+            reorderRows.add(ReorderRow(item, childIndex, view))
+        }
+    }
+
+    private fun clearReorderViews() {
+        ui.removeCallbacks(scrollDrag)
+        if (drag != null) page.overlay.remove(dropLine)
+        drag = null
+        dragCandidate = null
+        reorderRows.clear()
+    }
+
+    private fun dispatchReorderTouch(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                page.getLocationOnScreen(pageLocation)
+                val x = event.rawX - pageLocation[0]
+                val y = event.rawY - pageLocation[1]
+                dragCandidate = reorderRows.firstOrNull { row ->
+                    x >= row.view.left && x < row.view.right && y >= row.view.top && y < row.view.bottom
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val candidate = dragCandidate
+                val slop = ViewConfiguration.get(this).scaledTouchSlop
+                if (drag == null && candidate != null && kotlin.math.abs(event.rawY - pressY) > slop) {
+                    val cancel = MotionEvent.obtain(event)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                    page.getLocationOnScreen(pageLocation)
+                    drag = HomeDrag(candidate, pressY - pageLocation[1] - candidate.view.top, event.rawY)
+                    candidate.view.translationZ = dp(8).toFloat()
+                    page.overlay.add(dropLine)
+                }
+                drag?.let { current ->
+                    current.pointerY = event.rawY
+                    updateDrag(current)
+                    ui.removeCallbacks(scrollDrag)
+                    ui.post(scrollDrag)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                drag?.let { current ->
+                    current.pointerY = event.rawY
+                    updateDrag(current)
+                    if (applyDrop(current)) saveState()
+                    render()
+                    return true
+                }
+                dragCandidate = null
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (drag != null) {
+                    render()
+                    return true
+                }
+                dragCandidate = null
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun updateDrag(current: HomeDrag) {
+        page.getLocationOnScreen(pageLocation)
+        val source = current.source
+        val top = current.pointerY - pageLocation[1] - current.touchOffset
+        val center = top + source.view.height / 2f
+        val destination = findDropPosition(source, center)
+        current.destination = destination
+        source.view.translationY = top - source.view.top
+        val indent = when {
+            destination == null -> 0
+            source.childIndex == null && destination.folder != null -> 1
+            source.childIndex != null && destination.folder == null -> -1
+            else -> 0
+        }
+        source.view.translationX = (if (alignment == 2) -indent else indent) * dp(16).toFloat()
+
+        if (destination == null) {
+            dropLine.setBounds(0, 0, 0, 0)
+        } else {
+            val inset = if (destination.folder == null) 0 else dp(16)
+            val left = if (alignment == 2) 0 else inset
+            val right = page.width - if (alignment == 2) inset else 0
+            dropLine.setBounds(left, destination.lineY, right, destination.lineY + dp(2))
+        }
+    }
+
+    private fun findDropPosition(source: ReorderRow, y: Float): DropPosition? {
+        val target = reorderRows.firstOrNull { y < it.view.bottom }
+            ?: return DropPosition(null, home.size, reorderRows.last().view.bottom)
+        val before = y < target.view.top + target.view.height / 2f
+        val lineY = if (before) target.view.top else target.view.bottom
+        val childIndex = target.childIndex
+        val movingFolder = source.childIndex == null && source.item.folder
+        if (!movingFolder && (childIndex != null || (!before && target.item.id == openFolder))) {
+            val folder = target.item
+            val packageName = source.childIndex?.let { source.item.children[it] } ?: source.item.packageName
+            if ((source.childIndex == null || source.item !== folder) && packageName in folder.children) return null
+            val index = if (childIndex == null) 0 else childIndex + if (before) 0 else 1
+            return DropPosition(folder, index, lineY)
+        }
+        val after = !before || childIndex != null
+        val rootIndex = home.indexOf(target.item) + if (after) 1 else 0
+        val rootLine = if (after && target.item.id == openFolder) {
+            reorderRows.last { it.item === target.item }.view.bottom
+        } else lineY
+        return DropPosition(null, rootIndex, rootLine)
+    }
+
+    private fun applyDrop(current: HomeDrag): Boolean {
+        val (folder, insertion) = current.destination ?: return false
+        val (item, childIndex) = current.source
+        val sourceFolder = if (childIndex == null) null else item
+        val sourceIndex = childIndex ?: home.indexOf(item)
+        val index = insertion - if (sourceFolder === folder && sourceIndex < insertion) 1 else 0
+        if (sourceFolder === folder && sourceIndex == index) return false
+
+        if (sourceFolder == null) home.removeAt(sourceIndex)
+        val packageName = if (sourceFolder == null) item.packageName else sourceFolder.children.removeAt(sourceIndex)
+        if (sourceFolder != null && sourceFolder === folder) {
+            sourceFolder.children.add(index, requireNotNull(packageName))
+        } else if (folder != null) {
+            val pkg = requireNotNull(packageName)
+            folder.children.add(index, pkg)
+            folder.childTitles[pkg] = item.title
+        } else if (sourceFolder == null) {
+            home.add(index, item)
+        } else {
+            val pkg = requireNotNull(packageName)
+            val title = sourceFolder.childTitles[pkg] ?: apps.firstOrNull { it.packageName == pkg }?.let(::displayLabel) ?: pkg
+            if (pkg !in sourceFolder.children) sourceFolder.childTitles.remove(pkg)
+            home.add(index, HomeItem(newId(), title, pkg))
+        }
+        return true
     }
 
     private fun createHomeHitArea(label: TextView): FrameLayout {
@@ -811,7 +1027,19 @@ class MainActivity : Activity() {
 
     private fun attachBackgroundClick() {
         // Taps on unused space dismiss inline menus and collapse open folders.
+        page.setOnLongClickListener(if (screen == Screen.HOME) View.OnLongClickListener {
+            if (reordering) finishReordering()
+            else {
+                reordering = true
+                activeMenu = null
+                addMenu = false
+                render()
+            }
+            true
+        } else null)
+        page.isLongClickable = screen == Screen.HOME
         page.setOnClickListener {
+            if (reordering) return@setOnClickListener
             if (activeMenu != null || addMenu || openFolder != null || settingsMenu != null) closeTransient()
             else if (screen == Screen.SETTINGS) { screen = Screen.HOME; render() }
         }
@@ -852,10 +1080,18 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setMessage("Remove ${item.title} from the home list?").setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ -> home.remove(item); openFolder = null; activeMenu = null; saveState(); render() }.show()
     }
 
-    private fun renameApp(app: Launchable) {
-        val input = android.widget.EditText(this).apply { setText(app.label); setSelection(text.length) }
+    private fun renameApp(app: Launchable, folder: HomeItem? = null) {
+        val localTitle = folder?.childTitles?.get(app.packageName)
+        val input = android.widget.EditText(this).apply { setText(localTitle ?: app.label); setSelection(text.length) }
         AlertDialog.Builder(this).setTitle("Rename").setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
-            prefs.edit().putString("rename:${app.packageName}", input.text.toString()).apply(); activeMenu = null; render()
+            val title = input.text.toString()
+            if (localTitle != null) {
+                folder.childTitles[app.packageName] = title.ifBlank { app.label }
+                saveState()
+            } else {
+                prefs.edit().putString("rename:${app.packageName}", title).apply()
+            }
+            activeMenu = null; render()
         }.show()
     }
 
@@ -952,7 +1188,11 @@ class MainActivity : Activity() {
             for (i in 0 until array.length()) {
                 val o = array.getJSONObject(i); val children = mutableListOf<String>(); val childArray = o.optJSONArray("children") ?: JSONArray()
                 for (j in 0 until childArray.length()) children.add(childArray.getString(j))
-                home.add(HomeItem(o.getString("id"), o.getString("title"), o.optString("package").ifBlank { null }, children))
+                val titles = o.optJSONObject("childTitles")
+                val childTitles = children.mapNotNull { pkg ->
+                    titles?.optString(pkg)?.takeIf { it.isNotEmpty() }?.let { pkg to it }
+                }.toMap(mutableMapOf())
+                home.add(HomeItem(o.getString("id"), o.getString("title"), o.optString("package").ifBlank { null }, children, childTitles))
             }
             val hiddenJson = JSONArray(prefs.getString("hidden", "[]")); for (i in 0 until hiddenJson.length()) hidden.add(hiddenJson.getString(i))
         } catch (_: Exception) { home.clear(); hidden.clear() }
@@ -960,7 +1200,7 @@ class MainActivity : Activity() {
 
     private fun saveState() {
         val array = JSONArray()
-        home.forEach { item -> array.put(JSONObject().put("id", item.id).put("title", item.title).put("package", item.packageName ?: "").put("children", JSONArray(item.children))) }
+        home.forEach { item -> array.put(JSONObject().put("id", item.id).put("title", item.title).put("package", item.packageName ?: "").put("children", JSONArray(item.children)).put("childTitles", JSONObject(item.childTitles))) }
         prefs.edit().putString("home", array.toString()).putString("hidden", JSONArray(hidden.toList()).toString())
             .putInt("alignment", alignment).putInt("listSize", listSize).putInt("lineHeight", lineHeight).putInt("clockSize", clockSize).putInt("clockType", clockType).putBoolean("use24Hour", use24Hour).putInt("motion", motion)
             .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId).putString("swipeLeft", swipeLeft).putString("swipeRight", swipeRight).apply()
