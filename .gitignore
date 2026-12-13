@@ -1,8 +1,12 @@
 .gradle/
 .gradle-user/
+.kotlin/
+
 .avd/
 .android-user/
 .idea/
 local.properties
 **/build/
 *.iml
+
+.DS_Store
