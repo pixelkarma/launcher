@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MinimalLauncher"
+rootProject.name = "Launcher"
 include(":app")

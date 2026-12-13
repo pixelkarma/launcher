@@ -11,7 +11,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/app_mark"
-        android:label="Minimal Launcher"
+        android:label="Launcher"
         android:roundIcon="@drawable/app_mark"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">

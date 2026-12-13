@@ -1,4 +1,4 @@
-# Minimal Launcher
+# Launcher
 
 A small Android launcher with a text based home screen, folders, an app drawer, themes, and adjustable clock and list styles. It is written in Kotlin with native Android views and does not require a Google account or Google Play services.
 
@@ -28,13 +28,13 @@ Open `http://<Mac-local-IP>:8765/launcher.apk` on the phone, then open the downl
 
 ## Using the launcher
 
-Choose **Minimal Launcher** as the Home app when Android asks, or open the app's **Set as launcher** control in Settings. Tap the clock/date area and hold to open Settings. Swipe up for the app list. Long press a home item or app to see its actions; long press the home screen background to enter move mode and use the edge handles to drag items. Tapping the **+** adds an app or folder.
+Choose **Launcher** as the Home app when Android asks, or open the app's **Set as launcher** control in Settings. Tap the clock/date area and hold to open Settings. Swipe up for the app list. Long press a home item or app to see its actions; long press the home screen background to enter move mode and use the edge handles to drag items. Tapping the **+** adds an app or folder.
 
 ## Check for updates
 
 Open Settings and tap **Check for updates**. This is a manual check; the app does not check in the background. If a newer GitHub Release is available, the control changes to **Update to x.y.z**. Tap it to download the APK and open Android's installer. Android displays its confirmation before replacing the installed app.
 
-The updater reads public releases from `pixelkarma/launcher`, so the GitHub repository and its releases must be publicly accessible. Android only accepts an update signed with the same key as the installed app. Releases from `release.sh` use this Mac's debug key; keep `~/.android/debug.keystore` and publish releases from the same Mac. GrapheneOS may ask you to allow Minimal Launcher to install apps the first time.
+The updater reads public releases from `pixelkarma/launcher`, so the GitHub repository and its releases must be publicly accessible. Android only accepts an update signed with the same key as the installed app. Releases from `release.sh` use this Mac's debug key; keep `~/.android/debug.keystore` and publish releases from the same Mac. GrapheneOS may ask you to allow Launcher to install apps the first time.
 
 ## Publish a release
 

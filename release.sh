@@ -56,14 +56,14 @@ VERSION_CHANGED=1
 OUTPUT_DIR="$ROOT_DIR/app/build/release"
 mkdir -p "$OUTPUT_DIR"
 APK_SOURCE="$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-APK_ASSET="$OUTPUT_DIR/MinimalLauncher-$TAG.apk"
+APK_ASSET="$OUTPUT_DIR/Launcher-$TAG.apk"
 cp "$APK_SOURCE" "$APK_ASSET"
 (cd "$OUTPUT_DIR" && shasum -a 256 "$(basename "$APK_ASSET")" > SHA256SUMS.txt)
 
 git add VERSION
 git commit -m "Release $TAG"
 COMMITTED=1
-git tag -a "$TAG" -m "Minimal Launcher $TAG"
+git tag -a "$TAG" -m "Launcher $TAG"
 git push origin "$BRANCH"
 git push origin "$TAG"
 
@@ -72,7 +72,7 @@ gh release create "$TAG" \
     "$OUTPUT_DIR/SHA256SUMS.txt" \
     --repo "$REPOSITORY" \
     --verify-tag \
-    --title "Minimal Launcher $TAG" \
+    --title "Launcher $TAG" \
     --generate-notes
 
 printf 'Published https://github.com/%s/releases/tag/%s\n' "$REPOSITORY" "$TAG"

@@ -884,7 +884,7 @@ class MainActivity : Activity() {
                     connectTimeout = 15_000
                     readTimeout = 15_000
                     setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "MinimalLauncher")
+                    setRequestProperty("User-Agent", "Launcher")
                 }
                 val release = connection.inputStream.bufferedReader().use { reader ->
                     val json = JSONObject(reader.readText())
@@ -939,11 +939,11 @@ class MainActivity : Activity() {
         updateExecutor.execute {
             try {
                 val updateDir = File(cacheDir, "updates").apply { mkdirs() }
-                val apk = File(updateDir, "MinimalLauncher-${release.version}.apk")
+                val apk = File(updateDir, "Launcher-${release.version}.apk")
                 val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 20_000
                     readTimeout = 30_000
-                    setRequestProperty("User-Agent", "MinimalLauncher")
+                    setRequestProperty("User-Agent", "Launcher")
                 }
                 connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
                 connection.disconnect()
@@ -951,7 +951,7 @@ class MainActivity : Activity() {
                 val checksumConnection = (URL(release.checksumUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 15_000
-                    setRequestProperty("User-Agent", "MinimalLauncher")
+                    setRequestProperty("User-Agent", "Launcher")
                 }
                 val checksumText = checksumConnection.inputStream.bufferedReader().use { it.readText() }
                 checksumConnection.disconnect()
@@ -988,7 +988,7 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
             prefs.edit().putString("pending_update_install", apk.absolutePath).apply()
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-            Toast.makeText(this, "Allow installs from Minimal Launcher, then return here", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Allow installs from Launcher, then return here", Toast.LENGTH_LONG).show()
             return
         }
         updateExecutor.execute {
