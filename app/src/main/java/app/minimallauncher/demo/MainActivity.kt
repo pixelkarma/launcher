@@ -186,7 +186,6 @@ class MainActivity : Activity() {
         frame.addView(scroller, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
         render()
-        handleInstallStatus(intent)
     }
 
     override fun onResume() {
@@ -201,12 +200,6 @@ class MainActivity : Activity() {
         }
         ui.removeCallbacks(ticker)
         ui.post(ticker)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleInstallStatus(intent)
     }
 
     override fun onPause() {
@@ -791,10 +784,7 @@ class MainActivity : Activity() {
                             session.fsync(output)
                         }
                     }
-                    val statusIntent = Intent(this, MainActivity::class.java).apply {
-                        action = "app.minimallauncher.demo.UPDATE_INSTALL_STATUS"
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    }
+                    val statusIntent = Intent(this, UpdateInstallStatusActivity::class.java)
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                         (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
                     val statusReceiver = PendingIntent.getActivity(this, sessionId, statusIntent, flags)
@@ -803,14 +793,6 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 runOnUiThread { Toast.makeText(this, "Could not start installer: ${error.message ?: "install error"}", Toast.LENGTH_LONG).show() }
             }
-        }
-    }
-
-    private fun handleInstallStatus(intent: Intent) {
-        if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1) == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            @Suppress("DEPRECATION")
-            val confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
-            confirmation?.let(::startActivity)
         }
     }
 

@@ -6,6 +6,13 @@ cd "$ROOT_DIR"
 
 die() { printf 'release: %s\n' "$1" >&2; exit 1; }
 
+case "${1:-}" in
+    "") RESUME=0 ;;
+    --resume) RESUME=1 ;;
+    *) die "Usage: ./release.sh [--resume]" ;;
+esac
+[[ "$#" -le 1 ]] || die "Usage: ./release.sh [--resume]"
+
 command -v git >/dev/null || die "git is required"
 command -v gh >/dev/null || die "Install GitHub CLI (brew install gh), then run gh auth login"
 command -v shasum >/dev/null || die "shasum is required"
@@ -21,35 +28,48 @@ fi
 
 BRANCH="$(git branch --show-current)"
 [[ -n "$BRANCH" ]] || die "Check out a branch before releasing"
-DIRTY_FILES="$(git status --porcelain | awk 'substr($0, 4) !~ /(^|\/)\.DS_Store$/')"
-[[ -z "$DIRTY_FILES" ]] || die "Commit or stash changes before releasing"
+[[ -z "$(git status --porcelain)" ]] || die "Commit or stash changes before releasing"
 
 CURRENT_VERSION="$(tr -d '[:space:]' < VERSION)"
-[[ "$CURRENT_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "VERSION must contain MAJOR.MINOR.PATCH"
+[[ "$CURRENT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "VERSION must contain MAJOR.MINOR.PATCH"
 MAJOR="${BASH_REMATCH[1]}"
 MINOR="${BASH_REMATCH[2]}"
 PATCH="${BASH_REMATCH[3]}"
-NEXT_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+CURRENT_TAG="v$CURRENT_VERSION"
+HEAD_SUBJECT="$(git log -1 --format=%s)"
+if [[ "$RESUME" == 1 ]]; then
+    [[ "$HEAD_SUBJECT" == "Release $CURRENT_TAG" ]] || die "Resume from the release commit for $CURRENT_TAG"
+    NEXT_VERSION="$CURRENT_VERSION"
+else
+    if [[ "$HEAD_SUBJECT" == "Release $CURRENT_TAG" ]]; then
+        DRAFT="$(gh release view "$CURRENT_TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+        [[ "$DRAFT" == false ]] || die "Run ./release.sh --resume to finish $CURRENT_TAG before starting another release"
+    fi
+    NEXT_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+fi
 TAG="v$NEXT_VERSION"
 
-if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-    die "tag $TAG already exists"
-fi
-if gh release view "$TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
-    die "release $TAG already exists"
+if [[ "$RESUME" == 1 ]]; then
+    DRAFT="$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+    if [[ "$DRAFT" == false ]]; then
+        printf 'Already published https://github.com/%s/releases/tag/%s\n' "$REPOSITORY" "$TAG"
+        exit 0
+    fi
 fi
 
 VERSION_CHANGED=0
-COMMITTED=0
-restore_version() {
-    if [[ "$VERSION_CHANGED" == 1 && "$COMMITTED" == 0 ]]; then
-        git checkout -- VERSION >/dev/null 2>&1 || true
+COMMITTED="$RESUME"
+finish() {
+    local status=$?
+    if [[ "$status" != 0 ]]; then
+        if [[ "$COMMITTED" == 1 ]]; then
+            printf 'Resume %s with ./release.sh --resume\n' "$TAG" >&2
+        elif [[ "$VERSION_CHANGED" == 1 ]]; then
+            git restore --source=HEAD --staged --worktree -- VERSION
+        fi
     fi
 }
-trap restore_version EXIT
-
-printf '%s\n' "$NEXT_VERSION" > VERSION
-VERSION_CHANGED=1
+trap finish EXIT
 
 ./gradlew -PlauncherVersion="$NEXT_VERSION" :app:assembleDebug
 
@@ -70,20 +90,32 @@ cat > "$UPDATE_MANIFEST" <<EOF
 }
 EOF
 
-git add VERSION
-git commit -m "Release $TAG"
-COMMITTED=1
-git tag -a "$TAG" -m "Launcher $TAG"
-git push origin "$BRANCH"
-git push origin "$TAG"
+if [[ "$RESUME" == 0 ]]; then
+    VERSION_CHANGED=1
+    printf '%s\n' "$NEXT_VERSION" > VERSION
+    git add VERSION
+    git commit -m "Release $TAG"
+    COMMITTED=1
+fi
 
-gh release create "$TAG" \
-    "$APK_ASSET" \
-    "$OUTPUT_DIR/SHA256SUMS.txt" \
-    "$UPDATE_MANIFEST" \
-    --repo "$REPOSITORY" \
-    --verify-tag \
-    --title "Launcher $TAG" \
-    --generate-notes
+if git show-ref --verify --quiet "refs/tags/$TAG"; then
+    [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$(git rev-parse HEAD)" ]] ||
+        die "Local tag $TAG points to a different commit"
+else
+    git tag -a "$TAG" -m "Launcher $TAG"
+fi
+git push --atomic origin "HEAD:refs/heads/$BRANCH" "refs/tags/$TAG"
+
+DRAFT="$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+if [[ -z "$DRAFT" ]]; then
+    gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --draft \
+        --title "Launcher $TAG" --generate-notes
+else
+    [[ "$DRAFT" == true ]] || die "Release $TAG is already published"
+fi
+
+gh release upload "$TAG" "$APK_ASSET" "$OUTPUT_DIR/SHA256SUMS.txt" "$UPDATE_MANIFEST" \
+    --repo "$REPOSITORY" --clobber
+gh release edit "$TAG" --repo "$REPOSITORY" --draft=false
 
 printf 'Published https://github.com/%s/releases/tag/%s\n' "$REPOSITORY" "$TAG"

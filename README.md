@@ -51,7 +51,7 @@ Commit or stash all changes, then run:
 ./release.sh
 ```
 
-The script increments the patch version in `VERSION` (for example, `0.2.0` to `0.2.1`), builds the APK, writes a SHA-256 checksum and update manifest, commits the new version, creates and pushes the version tag, pushes the branch, and publishes the APK and update files as a GitHub Release. The app's manual update check uses the latest published release. Review the generated release notes on GitHub after publishing.
+The script increments the patch version in `VERSION` (for example, `0.2.0` to `0.2.1`), builds the APK, writes a SHA-256 checksum and update manifest, commits the new version, pushes the branch and version tag together, uploads the APK and update files to a draft GitHub Release, and publishes the draft. If publishing fails after the release commit, run `./release.sh --resume` from that commit to finish the same version. The app's manual update check uses the latest published release. Review the generated release notes on GitHub after publishing.
 
 ## Fonts
 
