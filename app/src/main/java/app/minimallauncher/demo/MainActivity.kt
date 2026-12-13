@@ -1,5 +1,6 @@
 package app.minimallauncher.demo
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.PendingIntent
@@ -7,6 +8,8 @@ import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.content.pm.PackageInstaller
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -17,6 +20,7 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -29,6 +33,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -62,6 +67,10 @@ class MainActivity : Activity() {
     private lateinit var backdrop: NativeBackdrop
     private lateinit var scroller: ScrollView
     private lateinit var page: LinearLayout
+    private lateinit var doneButton: Button
+    private lateinit var addMenuRow: LinearLayout
+    private var bottomInset = 0
+    private var glowAnimator: ValueAnimator? = null
     private val prefs by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
     private val ui = Handler(Looper.getMainLooper())
     private val updateExecutor = Executors.newSingleThreadExecutor()
@@ -98,7 +107,6 @@ class MainActivity : Activity() {
     private var drawerSearchQuery = ""
     private var drawerSearch: EditText? = null
     private var themeId = "dusk"
-    private var swipeLeft = ""
     private var swipeRight = ""
     private var reordering = false
     private val reorderRows = mutableListOf<ReorderRow>()
@@ -125,11 +133,22 @@ class MainActivity : Activity() {
     }
     private var pressY = 0f
     private var pressX = 0f
+    private var pressedNearRightEdge = false
     private var liveClockView: TextView? = null
     private var liveDateView: TextView? = null
     private var liveBatteryView: TextView? = null
     private var updateChecking = false
     private var updateDownloading = false
+    private var updateInstalling = false
+    private val installResultListener = SharedPreferences.OnSharedPreferenceChangeListener { store, key ->
+        if (key == UPDATE_INSTALL_RESULT && updateInstalling && store.contains(key)) {
+            updateInstalling = false
+            if (store.getInt(key, PackageInstaller.STATUS_FAILURE) == PackageInstaller.STATUS_SUCCESS) {
+                updateAvailable = null
+            }
+            render()
+        }
+    }
     private var updateAvailable: ReleaseInfo? = null
 
     private data class Launchable(val label: String, val packageName: String, val activity: String, val system: Boolean)
@@ -143,7 +162,7 @@ class MainActivity : Activity() {
     ) {
         val folder: Boolean get() = packageName == null
     }
-    private data class ReorderRow(val item: HomeItem, val childIndex: Int?, val view: View)
+    private data class ReorderRow(val item: HomeItem, val childIndex: Int?, val view: View, val label: TextView)
     private data class DropPosition(val folder: HomeItem?, val index: Int, val lineY: Int)
     private data class HomeDrag(
         val source: ReorderRow,
@@ -223,7 +242,35 @@ class MainActivity : Activity() {
         val frame = FrameLayout(this)
         frame.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
         frame.addView(scroller, FrameLayout.LayoutParams(-1, -1))
+        doneButton = Button(this).apply {
+            text = "Done"
+            isAllCaps = false
+            textSize = 16f
+            setTextColor(Color.BLACK)
+            setPadding(dp(24), 0, dp(24), 0)
+            minWidth = dp(96)
+            background = RippleDrawable(ColorStateList.valueOf(0x26000000), GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(24).toFloat()
+            }, null)
+            stateListAnimator = null
+            elevation = dp(8).toFloat()
+            visibility = View.GONE
+            setOnClickListener { finishReordering() }
+        }
+        frame.addView(doneButton, FrameLayout.LayoutParams(-2, dp(48), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        frame.setOnApplyWindowInsetsListener { _, insets ->
+            bottomInset = if (Build.VERSION.SDK_INT >= 30) {
+                insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            updateReorderControls()
+            insets
+        }
         setContentView(frame)
+        prefs.registerOnSharedPreferenceChangeListener(installResultListener)
         render()
     }
 
@@ -234,7 +281,6 @@ class MainActivity : Activity() {
         render()
         val pendingUpdate = prefs.getString("pending_update_install", null)
         if (pendingUpdate != null && (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) {
-            prefs.edit().remove("pending_update_install").apply()
             installDownloadedUpdate(File(pendingUpdate))
         }
         ui.removeCallbacks(ticker)
@@ -247,7 +293,9 @@ class MainActivity : Activity() {
         hideDrawerKeyboard()
         reordering = false
         clearReorderViews()
-        screen = Screen.HOME
+        if (!updateDownloading && !updateInstalling && !prefs.contains("pending_update_install")) {
+            screen = Screen.HOME
+        }
         openFolder = null
         activeMenu = null
         settingsMenu = null
@@ -257,6 +305,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        prefs.unregisterOnSharedPreferenceChangeListener(installResultListener)
         updateExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -270,30 +319,55 @@ class MainActivity : Activity() {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             pressY = event.rawY
             pressX = event.rawX
+            pressedNearRightEdge = event.x >= window.decorView.width - dp(48)
         }
         if (screen == Screen.HOME && reordering) {
             return dispatchReorderTouch(event)
         }
-        val handled = super.dispatchTouchEvent(event)
-        if (reordering) return handled
-        if (event.actionMasked == MotionEvent.ACTION_UP) {
+        if (screen == Screen.HOME && event.actionMasked == MotionEvent.ACTION_UP) {
             val dy = event.rawY - pressY
             val dx = event.rawX - pressX
-            when {
-                screen == Screen.HOME && dy < -dp(60) -> {
-                    screen = Screen.DRAWER; drawerKeyboardPending = keyboardOnDrawer; drawerFilterTargets.clear(); openFolder = null; activeMenu = null; render()
+            if (kotlin.math.abs(dx) > dp(80) && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                if (dx < 0 && pressedNearRightEdge) {
+                    cancelChildTouch(event)
+                    screen = Screen.DRAWER
+                    drawerKeyboardPending = keyboardOnDrawer
+                    openFolder = null
+                    activeMenu = null
+                    addMenu = false
+                    scroller.scrollTo(0, 0)
+                    render()
+                    return true
                 }
-                screen == Screen.DRAWER && scroller.scrollY == 0 && dy > dp(64) && kotlin.math.abs(dy) > kotlin.math.abs(dx) -> {
-                    leaveDrawer(); screen = Screen.HOME; activeMenu = null; render()
+                if (dx > 0) {
+                    val shortcut = apps.firstOrNull { it.packageName == swipeRight }
+                    if (shortcut != null) {
+                        cancelChildTouch(event)
+                        launch(shortcut)
+                        return true
+                    }
                 }
-                screen == Screen.HOME && kotlin.math.abs(dx) > dp(80) && kotlin.math.abs(dx) > kotlin.math.abs(dy) &&
-                    apps.any { it.packageName == (if (dx < 0) swipeLeft else swipeRight) } -> {
-                    val pkg = if (dx < 0) swipeLeft else swipeRight
-                    apps.firstOrNull { it.packageName == pkg }?.let(::launch)
+            }
+            val slop = ViewConfiguration.get(this).scaledTouchSlop
+            if (addMenu && kotlin.math.abs(dx) <= slop && kotlin.math.abs(dy) <= slop) {
+                addMenuRow.getLocationOnScreen(pageLocation)
+                val x = event.rawX - pageLocation[0]
+                val y = event.rawY - pageLocation[1]
+                if (x < 0 || x >= addMenuRow.width || y < 0 || y >= addMenuRow.height) {
+                    cancelChildTouch(event)
+                    closeTransient()
+                    return true
                 }
             }
         }
-        return handled
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun cancelChildTouch(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
     }
 
     override fun onBackPressed() {
@@ -318,6 +392,8 @@ class MainActivity : Activity() {
             Screen.DRAWER -> renderDrawer()
             Screen.SETTINGS -> renderSettings()
         }
+        updateReorderControls()
+        if (reordering) startReorderGlow()
         if (showStatusBar) window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         else window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -341,7 +417,7 @@ class MainActivity : Activity() {
             isFocusable = false
         }
         header.setOnLongClickListener {
-            if (!reordering) { screen = Screen.SETTINGS; activeMenu = null; settingsMenu = null; render() }
+            if (!reordering) { screen = Screen.SETTINGS; activeMenu = null; settingsMenu = null; addMenu = false; render() }
             true
         }
         liveClockView = clockText
@@ -382,24 +458,52 @@ class MainActivity : Activity() {
         }
         page.addView(View(this), LinearLayout.LayoutParams(1, dp(14)))
         if (reordering) {
-            val done = text("Done", listTextSize()).apply {
-                setPadding(dp(4), dp(10), dp(4), dp(16))
-                setOnClickListener { finishReordering() }
-            }
-            page.addView(done)
             attachBackgroundClick()
             return
         }
-        val plus = text("+", max(20f, listTextSize()), alpha = if (activeMenu != null || openFolder != null) .5f else 1f).apply { setPadding(0, dp(4), 0, dp(12)) }
-        plus.setOnClickListener {
-            if (activeMenu != null || openFolder != null) { closeTransient(); return@setOnClickListener }
-            addMenu = !addMenu; render()
+        val addRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
-        page.addView(plus)
+        addMenuRow = addRow
+        val toggle = text(if (addMenu) "×" else "+", max(20f, listTextSize()),
+            alpha = if (activeMenu != null || openFolder != null) .5f else 1f).apply {
+            minWidth = dp(48)
+            minHeight = dp(48)
+            gravity = Gravity.CENTER_VERTICAL
+            contentDescription = if (addMenu) "Close add menu" else "Add app or folder"
+            setOnClickListener {
+                if (activeMenu != null || openFolder != null) closeTransient()
+                else {
+                    addMenu = !addMenu
+                    render()
+                }
+            }
+        }
+        addRow.addView(toggle)
         if (addMenu) {
-            val actions = horizontalActions(listOf("App" to { chooseApp("Add app to home") { app -> home.add(HomeItem(newId(), app.label, app.packageName)); saveState(); addMenu = false; render() } }, "Folder" to { addFolder() }))
-            addMenuWithTween(actions)
+            val addApp = text("App", listTextSize(), font = listFont).apply {
+                minHeight = dp(48)
+                gravity = Gravity.CENTER_VERTICAL
+                setOnClickListener {
+                    chooseApp("Add app to home") { app ->
+                        home.add(HomeItem(newId(), app.label, app.packageName))
+                        saveState()
+                        addMenu = false
+                        render()
+                    }
+                }
+            }
+            val addFolder = text("Folder", listTextSize(), font = listFont).apply {
+                minHeight = dp(48)
+                gravity = Gravity.CENTER_VERTICAL
+                setOnClickListener { addFolder() }
+            }
+            addRow.addView(addApp)
+            addRow.addView(addFolder, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(24) })
         }
+        page.addView(addRow, LinearLayout.LayoutParams(-2, -2))
         attachBackgroundClick()
     }
 
@@ -497,12 +601,46 @@ class MainActivity : Activity() {
     private fun addHomeRow(view: View, label: TextView, item: HomeItem, childIndex: Int? = null) {
         page.addView(view, LinearLayout.LayoutParams(-2, -2))
         if (reordering) {
-            label.setShadowLayer(dp(8).toFloat(), 0f, 0f, 0xffa9b6ff.toInt())
-            reorderRows.add(ReorderRow(item, childIndex, view))
+            reorderRows.add(ReorderRow(item, childIndex, view, label))
+        }
+    }
+
+    private fun updateReorderControls() {
+        val visible = screen == Screen.HOME && reordering
+        doneButton.visibility = if (visible) View.VISIBLE else View.GONE
+        val margin = bottomInset + dp(16)
+        val params = doneButton.layoutParams as FrameLayout.LayoutParams
+        if (params.bottomMargin != margin) {
+            params.bottomMargin = margin
+            doneButton.layoutParams = params
+        }
+        val clearance = if (visible) margin + dp(64) else dp(44)
+        if (scroller.paddingBottom != clearance) {
+            scroller.setPadding(scroller.paddingLeft, scroller.paddingTop, scroller.paddingRight, clearance)
+        }
+    }
+
+    private fun startReorderGlow() {
+        // Keep a clear edit-mode indicator when system animations are disabled.
+        if (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
+            reorderRows.forEach { it.label.setShadowLayer(dp(9).toFloat(), 0f, 0f, 0xffa9b6ff.toInt()) }
+            return
+        }
+        glowAnimator = ValueAnimator.ofFloat(0f, dp(13).toFloat()).apply {
+            duration = 2100
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { animation ->
+                val radius = animation.animatedValue as Float
+                reorderRows.forEach { it.label.setShadowLayer(radius, 0f, 0f, 0xffa9b6ff.toInt()) }
+            }
+            start()
         }
     }
 
     private fun clearReorderViews() {
+        glowAnimator?.cancel()
+        glowAnimator = null
         ui.removeCallbacks(scrollDrag)
         if (drag != null) page.overlay.remove(dropLine)
         drag = null
@@ -513,6 +651,12 @@ class MainActivity : Activity() {
     private fun dispatchReorderTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                doneButton.getLocationOnScreen(pageLocation)
+                if (event.rawX >= pageLocation[0] && event.rawX < pageLocation[0] + doneButton.width &&
+                    event.rawY >= pageLocation[1] && event.rawY < pageLocation[1] + doneButton.height) {
+                    dragCandidate = null
+                    return super.dispatchTouchEvent(event)
+                }
                 page.getLocationOnScreen(pageLocation)
                 val x = event.rawX - pageLocation[0]
                 val y = event.rawY - pageLocation[1]
@@ -524,10 +668,7 @@ class MainActivity : Activity() {
                 val candidate = dragCandidate
                 val slop = ViewConfiguration.get(this).scaledTouchSlop
                 if (drag == null && candidate != null && kotlin.math.abs(event.rawY - pressY) > slop) {
-                    val cancel = MotionEvent.obtain(event)
-                    cancel.action = MotionEvent.ACTION_CANCEL
-                    super.dispatchTouchEvent(cancel)
-                    cancel.recycle()
+                    cancelChildTouch(event)
                     page.getLocationOnScreen(pageLocation)
                     drag = HomeDrag(candidate, pressY - pageLocation[1] - candidate.view.top, event.rawY)
                     candidate.view.translationZ = dp(8).toFloat()
@@ -665,6 +806,24 @@ class MainActivity : Activity() {
         view.animate().alpha(1f).translationY(0f).setDuration(180L).start()
     }
 
+    private fun drawerAppLabel(app: Launchable): CharSequence {
+        val name = displayLabel(app)
+        if (name == app.label) return name
+        return SpannableString("$name (${app.label})").apply {
+            setSpan(RelativeSizeSpan(.85f), name.length + 1, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    private fun drawerAppRow(label: CharSequence, alpha: Float = 1f, inset: Int = 0) =
+        text(label, listTextSize(), alpha, font = listFont).apply {
+            setPadding(inset, verticalRowPadding(), 0, verticalRowPadding())
+            minHeight = dp(50)
+            if (label is SpannableString) {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+        }
+
     private fun renderDrawer() {
         drawerFilterTargets.clear()
         drawerActionRows.clear()
@@ -687,8 +846,9 @@ class MainActivity : Activity() {
         all.forEach { app ->
             val id = "drawer:${app.packageName}"
             val dim = when { activeMenu == id -> 1f; activeMenu != null -> .5f; else -> 1f }
-            val row = text(displayLabel(app), listTextSize(), dim, font = listFont).apply { setPadding(0, verticalRowPadding(), 0, verticalRowPadding()); minHeight = dp(50) }
-            drawerFilterTargets.add(row to displayLabel(app))
+            val label = drawerAppLabel(app)
+            val row = drawerAppRow(label, dim)
+            drawerFilterTargets.add(row to label.toString())
             row.setOnClickListener { if (activeMenu != null) { activeMenu = null; render() } else launch(app) }
             row.setOnLongClickListener { activeMenu = id; render(); true }
             page.addView(row)
@@ -701,7 +861,7 @@ class MainActivity : Activity() {
                     (if (uninstallable) "Uninstall" else "Uninstall") to { if (uninstallable) uninstallApp(app) else Toast.makeText(this, "This app is managed by the system", Toast.LENGTH_SHORT).show() }
                 ), dim = 1f, disabledIndex = if (uninstallable) -1 else 3)
                 drawerActionRows[actionRow] = id
-                drawerFilterTargets.add(actionRow to displayLabel(app))
+                drawerFilterTargets.add(actionRow to label.toString())
                 addMenuWithTween(actionRow)
             }
         }
@@ -713,15 +873,16 @@ class MainActivity : Activity() {
             if (activeMenu == "hidden:folder" || activeMenu?.startsWith("hidden:") == true) hidden.forEach { pkg ->
                 val app = apps.firstOrNull { it.packageName == pkg } ?: return@forEach
                 val id = "hidden:$pkg"
-                val row = text(displayLabel(app), listTextSize(), 1f, font = listFont).apply { setPadding(dp(10), verticalRowPadding(), 0, verticalRowPadding()); minHeight = dp(50) }
-                drawerFilterTargets.add(row to app.label)
+                val label = drawerAppLabel(app)
+                val row = drawerAppRow(label, inset = dp(10))
+                drawerFilterTargets.add(row to label.toString())
                 row.setOnClickListener { if (activeMenu == id) { activeMenu = null; render() } else launch(app) }
                 row.setOnLongClickListener { activeMenu = id; render(); true }
                 page.addView(row)
                 if (activeMenu == id) {
                     val actionRow = horizontalActions(listOf("Show" to { hidden.remove(pkg); saveState(); activeMenu = null; render() }, "Info" to { openAppInfo(app) }), dim = 1f)
                     drawerActionRows[actionRow] = id
-                    drawerFilterTargets.add(actionRow to app.label)
+                    drawerFilterTargets.add(actionRow to label.toString())
                     addMenuWithTween(actionRow)
                 }
             }
@@ -766,9 +927,8 @@ class MainActivity : Activity() {
             keyboardOnDrawer = it; saveState()
             if (!it) hideDrawerKeyboard()
         }
-        setting("Swipe left", swipeTargetLabel(swipeLeft)) { chooseSwipeTarget(true) }
-        setting("Swipe right", swipeTargetLabel(swipeRight)) { chooseSwipeTarget(false) }
-        sectionLabel("Fonts")
+        setting("Swipe right", swipeTargetLabel(swipeRight)) { chooseSwipeRightTarget() }
+        sectionLabel("Menu")
         setting("List Font", listFont) { toggleSettingsMenu("listFont") }
         if (settingsMenu == "listFont") fontChoices.forEach { optionRow(it, it == listFont, it) { listFont = it; settingsMenu = null; saveState(); render() } }
         setting("List Size", listOf("Smaller", "Normal", "Larger")[listSize]) { listSize = (listSize + 1) % 3; saveState(); render() }
@@ -807,10 +967,12 @@ class MainActivity : Activity() {
         setting("Background Motion", if (!motionEnabled) "None" else listOf("None", "Slow", "Fast")[motion]) {
             if (motionEnabled) { motion = (motion + 1) % 3; backdrop.setTheme(currentTheme(), motion); saveState(); render() }
         }.alpha = if (motionEnabled) 1f else .34f
-        sectionLabel("Updates")
+        sectionLabel("System")
         val updateLabel = when {
             updateChecking -> "Checking for updates…"
             updateDownloading -> "Downloading update…"
+            updateInstalling -> "Updating…"
+            prefs.contains("pending_update_install") -> "Allow installs to continue"
             updateAvailable != null -> "Update to ${updateAvailable!!.version}"
             else -> "Check for updates"
         }
@@ -821,6 +983,7 @@ class MainActivity : Activity() {
             else -> "Set launcher"
         }
         settingButton(setLauncherLabel) { requestHomeRole() }
+        settingButton("Relaunch") { relaunch() }
         page.addView(View(this), LinearLayout.LayoutParams(1, dp(150)))
         attachBackgroundClick()
     }
@@ -875,9 +1038,19 @@ class MainActivity : Activity() {
 
     private fun toggleSettingsMenu(which: String) { settingsMenu = if (settingsMenu == which) null else which; activeMenu = null; render() }
 
+    private fun relaunch() {
+        if (isHomeRoleHeld()) {
+            finishAndRemoveTask()
+        } else {
+            startActivity(Intent.makeRestartActivityTask(ComponentName(this, MainActivity::class.java)))
+        }
+    }
+
     private fun onUpdateButtonTap() {
+        val pendingApk = prefs.getString("pending_update_install", null)
         when {
-            updateChecking || updateDownloading -> Unit
+            updateChecking || updateDownloading || updateInstalling -> Unit
+            pendingApk != null -> installDownloadedUpdate(File(pendingApk))
             updateAvailable != null -> downloadAndInstallUpdate(updateAvailable!!)
             else -> checkForUpdates()
         }
@@ -962,7 +1135,6 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     updateDownloading = false
-                    render()
                     installDownloadedUpdate(apk)
                 }
             } catch (error: Exception) {
@@ -977,15 +1149,21 @@ class MainActivity : Activity() {
 
     private fun installDownloadedUpdate(apk: File) {
         if (!apk.isFile) {
+            prefs.edit().remove("pending_update_install").apply()
             Toast.makeText(this, "Downloaded update is missing", Toast.LENGTH_LONG).show()
+            render()
             return
         }
         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
             prefs.edit().putString("pending_update_install", apk.absolutePath).apply()
+            render()
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             Toast.makeText(this, "Allow installs from Launcher, then return here", Toast.LENGTH_LONG).show()
             return
         }
+        prefs.edit().remove("pending_update_install").remove(UPDATE_INSTALL_RESULT).apply()
+        updateInstalling = true
+        render()
         updateExecutor.execute {
             try {
                 val installer = packageManager.packageInstaller
@@ -1007,7 +1185,11 @@ class MainActivity : Activity() {
                     session.commit(statusReceiver.intentSender)
                 }
             } catch (error: Exception) {
-                runOnUiThread { Toast.makeText(this, "Could not start installer: ${error.message ?: "install error"}", Toast.LENGTH_LONG).show() }
+                runOnUiThread {
+                    updateInstalling = false
+                    Toast.makeText(this, "Could not start installer: ${error.message ?: "install error"}", Toast.LENGTH_LONG).show()
+                    render()
+                }
             }
         }
     }
@@ -1118,13 +1300,12 @@ class MainActivity : Activity() {
     private fun swipeTargetLabel(packageName: String): String =
         apps.firstOrNull { it.packageName == packageName }?.let(::displayLabel) ?: "None"
 
-    private fun chooseSwipeTarget(left: Boolean) {
+    private fun chooseSwipeRightTarget() {
         val labels = (listOf("None") + apps.map(::displayLabel)).toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle(if (left) "Swipe left" else "Swipe right")
+            .setTitle("Swipe right")
             .setItems(labels) { _, which ->
-                val packageName = if (which == 0) "" else apps[which - 1].packageName
-                if (left) swipeLeft = packageName else swipeRight = packageName
+                swipeRight = if (which == 0) "" else apps[which - 1].packageName
                 saveState()
                 render()
             }
@@ -1181,8 +1362,7 @@ class MainActivity : Activity() {
         use24Hour = prefs.getBoolean("use24Hour", true)
         motion = prefs.getInt("motion", 0).coerceIn(0, 2); listFont = prefs.getString("listFont", "System") ?: "System"; clockFont = prefs.getString("clockFont", "System") ?: "System"
         showSeconds = prefs.getBoolean("seconds", false); showStatusBar = prefs.getBoolean("statusBar", true); keyboardOnDrawer = prefs.getBoolean("keyboardOnDrawer", true); themeId = prefs.getString("theme", "dusk") ?: "dusk"
-        swipeLeft = prefs.getString("swipeLeft", "")?.takeIf { value -> value.isBlank() || apps.any { it.packageName == value } }.orEmpty()
-        swipeRight = prefs.getString("swipeRight", "")?.takeIf { value -> value.isBlank() || apps.any { it.packageName == value } }.orEmpty()
+        swipeRight = prefs.getString("swipeRight", "").orEmpty()
         try {
             val array = JSONArray(prefs.getString("home", "[]"))
             for (i in 0 until array.length()) {
@@ -1203,7 +1383,7 @@ class MainActivity : Activity() {
         home.forEach { item -> array.put(JSONObject().put("id", item.id).put("title", item.title).put("package", item.packageName ?: "").put("children", JSONArray(item.children)).put("childTitles", JSONObject(item.childTitles))) }
         prefs.edit().putString("home", array.toString()).putString("hidden", JSONArray(hidden.toList()).toString())
             .putInt("alignment", alignment).putInt("listSize", listSize).putInt("lineHeight", lineHeight).putInt("clockSize", clockSize).putInt("clockType", clockType).putBoolean("use24Hour", use24Hour).putInt("motion", motion)
-            .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId).putString("swipeLeft", swipeLeft).putString("swipeRight", swipeRight).apply()
+            .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId).putString("swipeRight", swipeRight).apply()
     }
 
     private fun refreshClockText(clockView: TextView? = liveClockView, dateView: TextView? = liveDateView, batteryView: TextView? = liveBatteryView) {
@@ -1235,7 +1415,7 @@ class MainActivity : Activity() {
     private fun collectTextViews(view: View, out: MutableList<TextView>) { if (view is TextView) out.add(view); if (view is ViewGroup) for (i in 0 until view.childCount) collectTextViews(view.getChildAt(i), out) }
     private fun currentTheme() = themes.firstOrNull { it.id == themeId } ?: themes.first()
     private fun displayLabel(app: Launchable) = prefs.getString("rename:${app.packageName}", null) ?: app.label
-    private fun text(value: String, size: Float, alpha: Float = 1f, bold: Boolean = false, font: String = "System") = TextView(this).apply {
+    private fun text(value: CharSequence, size: Float, alpha: Float = 1f, bold: Boolean = false, font: String = "System") = TextView(this).apply {
         text = value; textSize = size; setTextColor(0xfff5f2f5.toInt()); this.alpha = alpha; includeFontPadding = false; gravity = alignmentGravity(); typeface = typefaceFor(font, bold); isClickable = true; isFocusable = true
     }
     private fun typefaceFor(name: String, bold: Boolean = false): Typeface {
