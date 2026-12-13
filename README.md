@@ -28,7 +28,7 @@ Open `http://<Mac-local-IP>:8765/launcher.apk` on the phone, then open the downl
 
 ## Using the launcher
 
-Choose **Launcher** as the Home app when Android asks, or open the app's **Set as launcher** control in Settings. Tap the clock/date area and hold to open Settings. Swipe up for the app list. Long press a home item or app to see its actions; long press the home screen background to enter move mode and use the edge handles to drag items. Tapping the **+** adds an app or folder.
+Choose **Launcher** as the Home app when Android asks, or open the app's **Set as launcher** control in Settings. Tap the clock/date area and hold to open Settings. Swipe up for the app list. Long press a home item or app to see its actions. Tapping the **+** adds an app or folder.
 
 ## Check for updates
 

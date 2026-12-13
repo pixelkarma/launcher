@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.app.PendingIntent
 import android.app.role.RoleManager
 import android.content.ComponentName
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -67,7 +66,6 @@ class MainActivity : Activity() {
     private val apps = mutableListOf<Launchable>()
     private val home = mutableListOf<HomeItem>()
     private val hidden = linkedSetOf<String>()
-    private val homeRows = linkedMapOf<String, View>()
     private val drawerFilterTargets = mutableListOf<Pair<View, String>>()
     private val drawerActionRows = mutableMapOf<View, String>()
     private val typefaceCache = mutableMapOf<String, Typeface>()
@@ -81,7 +79,6 @@ class MainActivity : Activity() {
     private var activeMenu: String? = null
     private var settingsMenu: String? = null
     private var addMenu = false
-    private var moveMode = false
     private var alignment = 0
     private var listSize = 1
     private var lineHeight = 1
@@ -112,7 +109,6 @@ class MainActivity : Activity() {
 
     private data class Launchable(val label: String, val packageName: String, val activity: String, val system: Boolean)
     private data class ReleaseInfo(val version: String, val apkName: String, val apkUrl: String, val sha256: String)
-    private data class DragPayload(var rootItemId: String? = null, var sourceFolderId: String? = null, var packageName: String? = null)
     private data class HomeItem(val id: String, var title: String, var packageName: String? = null, val children: MutableList<String> = mutableListOf()) {
         val folder: Boolean get() = packageName == null
     }
@@ -222,7 +218,6 @@ class MainActivity : Activity() {
         activeMenu = null
         settingsMenu = null
         addMenu = false
-        moveMode = false
         drawerSearchQuery = ""
         super.onPause()
     }
@@ -269,7 +264,6 @@ class MainActivity : Activity() {
             activeMenu != null -> { activeMenu = null; render() }
             screen == Screen.SETTINGS -> { screen = Screen.HOME; render() }
             screen == Screen.DRAWER -> { leaveDrawer(); screen = Screen.HOME; render() }
-            moveMode -> { moveMode = false; render() }
             openFolder != null -> { openFolder = null; render() }
             addMenu -> { addMenu = false; render() }
             else -> super.onBackPressed()
@@ -278,7 +272,6 @@ class MainActivity : Activity() {
 
     private fun render() {
         page.removeAllViews()
-        homeRows.clear()
         page.gravity = when (alignment) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
         when (screen) {
             Screen.HOME -> renderHome()
@@ -308,7 +301,7 @@ class MainActivity : Activity() {
             isFocusable = false
         }
         header.setOnLongClickListener {
-            if (!moveMode) { screen = Screen.SETTINGS; activeMenu = null; settingsMenu = null; render() }
+            screen = Screen.SETTINGS; activeMenu = null; settingsMenu = null; render()
             true
         }
         liveClockView = clockText
@@ -339,20 +332,13 @@ class MainActivity : Activity() {
         if (clockType == 0) header.addView(date)
         page.addView(header, LinearLayout.LayoutParams(-1, -2))
         refreshClockText(clockText, date, if (clockType > 0) batteryDate else null)
-        if (moveMode) {
-            home.forEach { item ->
-                addHomeItem(item, false)
-                if (item.folder) item.children.forEach { pkg ->
-                    apps.firstOrNull { it.packageName == pkg }?.let { child -> addFolderChildRow(item, child) }
-                }
-            }
-        } else if (openFolder == null) {
-            home.forEach { item -> addHomeItem(item, false) }
+        if (openFolder == null) {
+            home.forEach { item -> addHomeItem(item) }
         } else {
             home.forEach { item ->
                 val isOpenFolder = item.id == openFolder
-                if (isOpenFolder) addHomeItem(item, false)
-                else addHomeItem(item, false, forcedAlpha = .5f)
+                if (isOpenFolder) addHomeItem(item)
+                else addHomeItem(item, forcedAlpha = .5f)
                 if (isOpenFolder) {
                     item.children.forEach { pkg ->
                         apps.firstOrNull { it.packageName == pkg }?.let { child -> addFolderChildRow(item, child) }
@@ -362,9 +348,8 @@ class MainActivity : Activity() {
         }
         if (activeMenu != null) { /* Menu rows are rendered inline from addHomeItem. */ }
         page.addView(View(this), LinearLayout.LayoutParams(1, dp(14)))
-        val plus = text("+", max(20f, listTextSize()), alpha = if (activeMenu != null || openFolder != null || moveMode) .5f else 1f).apply { setPadding(0, dp(4), 0, dp(12)) }
+        val plus = text("+", max(20f, listTextSize()), alpha = if (activeMenu != null || openFolder != null) .5f else 1f).apply { setPadding(0, dp(4), 0, dp(12)) }
         plus.setOnClickListener {
-            if (moveMode) { moveMode = false; render(); return@setOnClickListener }
             if (activeMenu != null || openFolder != null) { closeTransient(); return@setOnClickListener }
             addMenu = !addMenu; render()
         }
@@ -376,7 +361,7 @@ class MainActivity : Activity() {
         attachBackgroundClick()
     }
 
-    private fun addHomeItem(item: HomeItem, child: Boolean, forcedAlpha: Float? = null) {
+    private fun addHomeItem(item: HomeItem, forcedAlpha: Float? = null) {
         val selected = activeMenu == item.id
         val dim = forcedAlpha ?: when { activeMenu != null && !selected -> .5f; openFolder != null && openFolder != item.id -> .5f; else -> 1f }
         val label = text(item.title, listTextSize(), font = listFont).apply {
@@ -387,22 +372,19 @@ class MainActivity : Activity() {
             isClickable = false
             isFocusable = false
         }
-        val payload = DragPayload(rootItemId = item.id)
-        val row = createHomeHitArea(label) { shadow -> startItemDrag(shadow, payload) }
+        val row = createHomeHitArea(label)
         row.alpha = dim
         row.setOnClickListener {
-            if (moveMode) return@setOnClickListener
             if (activeMenu != null || addMenu) closeTransient()
             else if (!item.folder && openFolder != null) { openFolder = null; render() }
             else if (!item.folder) apps.firstOrNull { it.packageName == item.packageName }?.let(::launch)
             else { openFolder = if (openFolder == item.id) null else item.id; render() }
         }
         row.setOnLongClickListener {
-            if (!moveMode && screen == Screen.HOME) { activeMenu = item.id; openFolder = null; addMenu = false; render() }
+            if (screen == Screen.HOME) { activeMenu = item.id; openFolder = null; addMenu = false; render() }
             true
         }
-        homeRows["root:${item.id}"] = row
-        page.addView(row, LinearLayout.LayoutParams(if (moveMode) -1 else -2, -2))
+        page.addView(row, LinearLayout.LayoutParams(-2, -2))
         if (selected) {
             val actions = if (item.folder) listOf(
                 "Rename" to { renameItem(item) }, "Remove" to { confirmRemove(item) }, "Add" to { chooseApp("Add app to ${item.title}") { app -> if (item.children.none { it == app.packageName }) item.children.add(app.packageName); saveState(); activeMenu = item.id; render() } }
@@ -424,18 +406,15 @@ class MainActivity : Activity() {
             isClickable = false
             isFocusable = false
         }
-        val payload = DragPayload(sourceFolderId = folder.id, packageName = app.packageName)
-        val row = createHomeHitArea(label) { shadow -> startItemDrag(shadow, payload) }
+        val row = createHomeHitArea(label)
         row.alpha = alpha
         row.setOnClickListener {
-            if (moveMode) return@setOnClickListener
             if (activeMenu != null || addMenu) { activeMenu = null; render() }
             else if (alpha < 1f) { activeMenu = null; render() }
             else launch(app)
         }
-        row.setOnLongClickListener { if (!moveMode) { activeMenu = id; addMenu = false; render() }; true }
-        homeRows["child:${app.packageName}"] = row
-        page.addView(row, LinearLayout.LayoutParams(if (moveMode) -1 else -2, -2))
+        row.setOnLongClickListener { activeMenu = id; addMenu = false; render(); true }
+        page.addView(row, LinearLayout.LayoutParams(-2, -2))
         if (selected) {
             addMenuWithTween(horizontalActions(listOf(
                 "Rename" to { renameApp(app) },
@@ -449,7 +428,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun createHomeHitArea(label: TextView, onHandleTouch: (View) -> Boolean): FrameLayout {
+    private fun createHomeHitArea(label: TextView): FrameLayout {
         val hitArea = FrameLayout(this).apply {
             minimumWidth = (resources.displayMetrics.widthPixels * .30f).toInt()
             minimumHeight = dp(50)
@@ -460,19 +439,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val handle = if (moveMode) DragHandleView(this).apply {
-            contentDescription = "Drag to reorder"
-            setOnTouchListener { _, event ->
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) onHandleTouch(hitArea) else true
-            }
-        } else null
-        if (alignment == 2) {
-            content.addView(label)
-            handle?.let { content.addView(it, LinearLayout.LayoutParams(dp(32), dp(50))) }
-        } else {
-            handle?.let { content.addView(it, LinearLayout.LayoutParams(dp(32), dp(50))) }
-            content.addView(label)
-        }
+        content.addView(label)
         val contentGravity = when (alignment) {
             1 -> Gravity.CENTER
             2 -> Gravity.END or Gravity.CENTER_VERTICAL
@@ -480,172 +447,6 @@ class MainActivity : Activity() {
         }
         hitArea.addView(content, FrameLayout.LayoutParams(-2, -1, contentGravity))
         return hitArea
-    }
-
-    private fun startItemDrag(shadow: View, payload: DragPayload): Boolean {
-        val label = payload.rootItemId ?: payload.packageName.orEmpty()
-        return shadow.startDragAndDrop(ClipData.newPlainText("launcher-item", label), View.DragShadowBuilder(shadow), payload, 0)
-    }
-
-    private fun dropOnHomeItem(payload: DragPayload, target: HomeItem, after: Boolean) {
-        val rootItemId = payload.rootItemId
-        if (rootItemId != null) {
-            val moving = home.firstOrNull { it.id == rootItemId }
-            if (target.folder && moving?.folder == false) {
-                val packageName = moving.packageName ?: return
-                if (target.children.contains(packageName)) return
-                home.remove(moving)
-                target.children.add(packageName)
-                payload.rootItemId = null
-                payload.sourceFolderId = target.id
-                payload.packageName = packageName
-                saveState()
-                renderMoveOrder()
-                return
-            }
-            moveRootItem(rootItemId, target.id, after)
-            return
-        }
-        if (target.folder && payload.sourceFolderId != target.id) {
-            val source = home.firstOrNull { it.id == payload.sourceFolderId } ?: return
-            val packageName = payload.packageName ?: return
-            if (!source.children.remove(packageName) || target.children.contains(packageName)) return
-            target.children.add(packageName)
-            payload.sourceFolderId = target.id
-            saveState()
-            renderMoveOrder()
-            return
-        }
-        val targetIndex = home.indexOfFirst { it.id == target.id }
-        if (targetIndex >= 0) dropFolderChildToRoot(payload, targetIndex + if (after) 1 else 0)
-    }
-
-    private fun dropOnFolderChild(payload: DragPayload, folder: HomeItem, target: Launchable, after: Boolean) {
-        val rootItemId = payload.rootItemId
-        if (rootItemId != null) {
-            val moving = home.firstOrNull { it.id == rootItemId }
-            if (moving?.folder == false) {
-                val packageName = moving.packageName ?: return
-                if (folder.children.contains(packageName)) return
-                val insertion = folder.children.indexOf(target.packageName).let { it + if (after) 1 else 0 }
-                home.remove(moving)
-                folder.children.add(insertion.coerceIn(0, folder.children.size), packageName)
-                payload.rootItemId = null
-                payload.sourceFolderId = folder.id
-                payload.packageName = packageName
-                saveState()
-                renderMoveOrder()
-                return
-            }
-            moveRootItem(rootItemId, folder.id, after)
-            return
-        }
-        val source = home.firstOrNull { it.id == payload.sourceFolderId } ?: return
-        if (payload.packageName == target.packageName && source.id == folder.id) return
-        val from = source.children.indexOf(payload.packageName)
-        val targetIndex = folder.children.indexOf(target.packageName)
-        if (from < 0 || targetIndex < 0) return
-        val packageName = source.children.removeAt(from)
-        var insertion = folder.children.indexOf(target.packageName)
-        if (after) insertion++
-        folder.children.add(insertion.coerceIn(0, folder.children.size), packageName)
-        payload.sourceFolderId = folder.id
-        saveState()
-        renderMoveOrder()
-    }
-
-    private fun moveRootItem(sourceId: String, targetId: String, after: Boolean) {
-        if (sourceId == targetId) return
-        val sourceIndex = home.indexOfFirst { it.id == sourceId }
-        val targetIndex = home.indexOfFirst { it.id == targetId }
-        if (sourceIndex < 0 || targetIndex < 0) return
-        if ((!after && sourceIndex == targetIndex - 1) || (after && sourceIndex == targetIndex + 1)) return
-        val moving = home.removeAt(sourceIndex)
-        var insertion = home.indexOfFirst { it.id == targetId }
-        if (after) insertion++
-        home.add(insertion.coerceIn(0, home.size), moving)
-        saveState()
-        renderMoveOrder()
-    }
-
-    private fun dropFolderChildToRoot(payload: DragPayload, insertion: Int) {
-        val folder = home.firstOrNull { it.id == payload.sourceFolderId } ?: return
-        val packageName = payload.packageName ?: return
-        val app = apps.firstOrNull { it.packageName == packageName } ?: return
-        if (!folder.children.remove(packageName)) return
-        val moved = HomeItem(newId(), displayLabel(app), app.packageName)
-        home.add(insertion.coerceIn(0, home.size), moved)
-        payload.rootItemId = moved.id
-        payload.sourceFolderId = null
-        saveState()
-        renderMoveOrder()
-    }
-
-    private fun dropAtHomeEnd(payload: DragPayload) {
-        if (payload.rootItemId != null) {
-            val item = home.firstOrNull { it.id == payload.rootItemId } ?: return
-            if (home.lastOrNull()?.id == item.id) return
-            home.remove(item)
-            home.add(item)
-            saveState()
-            renderMoveOrder()
-        } else {
-            dropFolderChildToRoot(payload, home.size)
-        }
-    }
-
-    private fun reorderHomeAtPageY(payload: DragPayload, y: Float) {
-        val rows = homeRows.entries.sortedBy { it.value.top }
-        if (rows.isEmpty()) return
-        val first = rows.first()
-        val last = rows.last()
-        if (y < first.value.top) {
-            movePayloadBefore(payload, first.key)
-            return
-        }
-        if (y > last.value.bottom) {
-            dropAtHomeEnd(payload)
-            return
-        }
-        val target = rows.firstOrNull { y >= it.value.top && y <= it.value.bottom } ?: return
-        val after = y >= target.value.top + target.value.height / 2f
-        when {
-            target.key.startsWith("root:") -> {
-                val targetItem = home.firstOrNull { it.id == target.key.removePrefix("root:") } ?: return
-                dropOnHomeItem(payload, targetItem, after)
-            }
-            target.key.startsWith("child:") -> {
-                val targetApp = apps.firstOrNull { it.packageName == target.key.removePrefix("child:") } ?: return
-                val folder = home.firstOrNull { it.children.contains(targetApp.packageName) } ?: return
-                dropOnFolderChild(payload, folder, targetApp, after)
-            }
-        }
-    }
-
-    private fun movePayloadBefore(payload: DragPayload, rowKey: String) {
-        if (rowKey.startsWith("root:")) {
-            val target = home.firstOrNull { it.id == rowKey.removePrefix("root:") } ?: return
-            dropOnHomeItem(payload, target, after = false)
-        } else if (rowKey.startsWith("child:")) {
-            val targetApp = apps.firstOrNull { it.packageName == rowKey.removePrefix("child:") } ?: return
-            val folder = home.firstOrNull { it.children.contains(targetApp.packageName) } ?: return
-            dropOnFolderChild(payload, folder, targetApp, after = false)
-        }
-    }
-
-    private fun renderMoveOrder() {
-        val oldTops = homeRows.mapValues { it.value.top }
-        render()
-        page.post {
-            homeRows.forEach { (key, row) ->
-                val oldTop = oldTops[key] ?: return@forEach
-                val offset = oldTop - row.top
-                if (offset != 0) {
-                    row.translationY = offset.toFloat()
-                    row.animate().translationY(0f).setDuration(170L).start()
-                }
-            }
-        }
     }
 
     private fun addMenuWithTween(view: View) {
@@ -811,7 +612,6 @@ class MainActivity : Activity() {
             else -> "Set launcher"
         }
         settingButton(setLauncherLabel) { requestHomeRole() }
-        settingButton("Advanced") { }
         page.addView(View(this), LinearLayout.LayoutParams(1, dp(150)))
         attachBackgroundClick()
     }
@@ -1029,43 +829,13 @@ class MainActivity : Activity() {
 
     private fun attachBackgroundClick() {
         // Taps on unused space dismiss inline menus and collapse open folders.
-        page.setOnDragListener { _, event ->
-            if (screen != Screen.HOME || !moveMode) return@setOnDragListener false
-            when (event.action) {
-                android.view.DragEvent.ACTION_DRAG_STARTED -> event.localState is DragPayload
-                android.view.DragEvent.ACTION_DRAG_LOCATION -> {
-                    (event.localState as? DragPayload)?.let { reorderHomeAtPageY(it, event.y) }
-                    true
-                }
-                android.view.DragEvent.ACTION_DROP -> {
-                    (event.localState as? DragPayload)?.let { payload ->
-                        reorderHomeAtPageY(payload, event.y)
-                        saveState()
-                    }
-                    true
-                }
-                android.view.DragEvent.ACTION_DRAG_ENDED -> true
-                else -> true
-            }
-        }
-        page.setOnLongClickListener {
-            if (screen == Screen.HOME && !moveMode) {
-                moveMode = true
-                activeMenu = null
-                openFolder = null
-                addMenu = false
-                render()
-                true
-            } else false
-        }
         page.setOnClickListener {
-            if (screen == Screen.HOME && moveMode) { moveMode = false; render() }
-            else if (activeMenu != null || addMenu || openFolder != null || settingsMenu != null) closeTransient()
+            if (activeMenu != null || addMenu || openFolder != null || settingsMenu != null) closeTransient()
             else if (screen == Screen.SETTINGS) { screen = Screen.HOME; render() }
         }
     }
 
-    private fun closeTransient() { activeMenu = null; addMenu = false; openFolder = null; settingsMenu = null; moveMode = false; render() }
+    private fun closeTransient() { activeMenu = null; addMenu = false; openFolder = null; settingsMenu = null; render() }
 
     private fun hideDrawerKeyboard() {
         drawerSearch?.let { field ->
@@ -1367,25 +1137,5 @@ private class ProgressFace(context: Context) : View(context) {
         paint.color = color
         canvas.drawCircle(centerX, centerY, radius, paint)
         postInvalidateDelayed(if (showSeconds) 1000L else 60_000L)
-    }
-}
-
-private class DragHandleView(context: Context) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xfff5f2f5.toInt()
-        strokeWidth = 2f * resources.displayMetrics.density
-        strokeCap = Paint.Cap.ROUND
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val centerX = width / 2f
-        val centerY = height / 2f
-        val half = 7f * resources.displayMetrics.density
-        val gap = 5f * resources.displayMetrics.density
-        for (row in -1..1) {
-            val y = centerY + row * gap
-            canvas.drawLine(centerX - half, y, centerX + half, y, paint)
-        }
     }
 }
