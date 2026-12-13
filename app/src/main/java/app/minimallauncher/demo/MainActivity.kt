@@ -2,11 +2,13 @@ package app.minimallauncher.demo
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
 import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -42,11 +44,16 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONArray
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.max
 
 /** Minimal, offline-first home screen. All UI is native Android Views. */
@@ -56,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var page: LinearLayout
     private val prefs by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
     private val ui = Handler(Looper.getMainLooper())
+    private val updateExecutor = Executors.newSingleThreadExecutor()
     private val apps = mutableListOf<Launchable>()
     private val home = mutableListOf<HomeItem>()
     private val hidden = linkedSetOf<String>()
@@ -98,8 +106,12 @@ class MainActivity : Activity() {
     private var liveClockView: TextView? = null
     private var liveDateView: TextView? = null
     private var liveBatteryView: TextView? = null
+    private var updateChecking = false
+    private var updateDownloading = false
+    private var updateAvailable: ReleaseInfo? = null
 
     private data class Launchable(val label: String, val packageName: String, val activity: String, val system: Boolean)
+    private data class ReleaseInfo(val version: String, val apkName: String, val apkUrl: String, val checksumUrl: String)
     private data class DragPayload(var rootItemId: String? = null, var sourceFolderId: String? = null, var packageName: String? = null)
     private data class HomeItem(val id: String, var title: String, var packageName: String? = null, val children: MutableList<String> = mutableListOf()) {
         val folder: Boolean get() = packageName == null
@@ -178,6 +190,7 @@ class MainActivity : Activity() {
         frame.addView(scroller, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
         render()
+        handleInstallStatus(intent)
     }
 
     override fun onResume() {
@@ -185,8 +198,19 @@ class MainActivity : Activity() {
         backdrop.setAnimationAllowed(window.decorView.hasWindowFocus())
         refreshApps()
         render()
+        val pendingUpdate = prefs.getString("pending_update_install", null)
+        if (pendingUpdate != null && (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) {
+            prefs.edit().remove("pending_update_install").apply()
+            installDownloadedUpdate(File(pendingUpdate))
+        }
         ui.removeCallbacks(ticker)
         ui.post(ticker)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleInstallStatus(intent)
     }
 
     override fun onPause() {
@@ -201,6 +225,11 @@ class MainActivity : Activity() {
         moveMode = false
         drawerSearchQuery = ""
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        updateExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -768,6 +797,14 @@ class MainActivity : Activity() {
         setting("Background Motion", if (!motionEnabled) "None" else listOf("None", "Slow", "Fast")[motion]) {
             if (motionEnabled) { motion = (motion + 1) % 3; backdrop.setTheme(currentTheme(), motion); saveState(); render() }
         }.alpha = if (motionEnabled) 1f else .34f
+        sectionLabel("Updates")
+        val updateLabel = when {
+            updateChecking -> "Checking for updates…"
+            updateDownloading -> "Downloading update…"
+            updateAvailable != null -> "Update to ${updateAvailable!!.version}"
+            else -> "Check for updates"
+        }
+        settingButton(updateLabel) { onUpdateButtonTap() }
         val setLauncherLabel = when {
             isHomeRoleHeld() -> "Launcher selected"
             Build.VERSION.SDK_INT >= 29 -> "Set as launcher"
@@ -828,6 +865,168 @@ class MainActivity : Activity() {
     }
 
     private fun toggleSettingsMenu(which: String) { settingsMenu = if (settingsMenu == which) null else which; activeMenu = null; render() }
+
+    private fun onUpdateButtonTap() {
+        when {
+            updateChecking || updateDownloading -> Unit
+            updateAvailable != null -> downloadAndInstallUpdate(updateAvailable!!)
+            else -> checkForUpdates()
+        }
+    }
+
+    private fun checkForUpdates() {
+        updateChecking = true
+        updateAvailable = null
+        render()
+        updateExecutor.execute {
+            try {
+                val connection = (URL("https://api.github.com/repos/pixelkarma/launcher/releases/latest").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "MinimalLauncher")
+                }
+                val release = connection.inputStream.bufferedReader().use { reader ->
+                    val json = JSONObject(reader.readText())
+                    val tag = json.getString("tag_name").removePrefix("v")
+                    val assets = json.getJSONArray("assets").let { array -> (0 until array.length()).map { array.getJSONObject(it) } }
+                    val apkAsset = assets.firstOrNull { it.optString("name").endsWith(".apk", ignoreCase = true) }
+                        ?: throw IllegalStateException("The latest release has no APK attached")
+                    val checksumAsset = assets.firstOrNull { it.optString("name") == "SHA256SUMS.txt" }
+                        ?: throw IllegalStateException("The release has no SHA-256 checksum file")
+                    ReleaseInfo(
+                        tag,
+                        apkAsset.getString("name"),
+                        apkAsset.getString("browser_download_url"),
+                        checksumAsset.getString("browser_download_url")
+                    )
+                }.also { connection.disconnect() }
+                val installed = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
+                val newer = compareVersions(release.version, installed) > 0
+                runOnUiThread {
+                    updateChecking = false
+                    updateAvailable = release.takeIf { newer }
+                    Toast.makeText(
+                        this,
+                        if (newer) "Version ${release.version} is available" else "You're up to date",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    render()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    updateChecking = false
+                    Toast.makeText(this, "Update check failed: ${error.message ?: "network error"}", Toast.LENGTH_LONG).show()
+                    render()
+                }
+            }
+        }
+    }
+
+    private fun compareVersions(first: String, second: String): Int {
+        val left = first.split('.').map { it.toIntOrNull() ?: 0 }
+        val right = second.split('.').map { it.toIntOrNull() ?: 0 }
+        for (index in 0 until max(left.size, right.size)) {
+            val difference = (left.getOrElse(index) { 0 }).compareTo(right.getOrElse(index) { 0 })
+            if (difference != 0) return difference
+        }
+        return 0
+    }
+
+    private fun downloadAndInstallUpdate(release: ReleaseInfo) {
+        updateDownloading = true
+        render()
+        updateExecutor.execute {
+            try {
+                val updateDir = File(cacheDir, "updates").apply { mkdirs() }
+                val apk = File(updateDir, "MinimalLauncher-${release.version}.apk")
+                val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 30_000
+                    setRequestProperty("User-Agent", "MinimalLauncher")
+                }
+                connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
+                connection.disconnect()
+                if (apk.length() == 0L) throw IllegalStateException("The downloaded APK is empty")
+                val checksumConnection = (URL(release.checksumUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    setRequestProperty("User-Agent", "MinimalLauncher")
+                }
+                val checksumText = checksumConnection.inputStream.bufferedReader().use { it.readText() }
+                checksumConnection.disconnect()
+                val expectedHash = checksumText.lineSequence().mapNotNull { line ->
+                    val fields = line.trim().split(Regex("\\s+"), limit = 2)
+                    if (fields.size == 2 && fields[1].trimStart('*') == release.apkName) fields[0].lowercase(Locale.ROOT) else null
+                }.firstOrNull() ?: throw IllegalStateException("No checksum found for the APK")
+                val actualHash = MessageDigest.getInstance("SHA-256").digest(apk.readBytes())
+                    .joinToString("") { byte -> "%02x".format(byte) }
+                if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                    apk.delete()
+                    throw IllegalStateException("The APK checksum does not match")
+                }
+                runOnUiThread {
+                    updateDownloading = false
+                    render()
+                    installDownloadedUpdate(apk)
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    updateDownloading = false
+                    Toast.makeText(this, "Update download failed: ${error.message ?: "network error"}", Toast.LENGTH_LONG).show()
+                    render()
+                }
+            }
+        }
+    }
+
+    private fun installDownloadedUpdate(apk: File) {
+        if (!apk.isFile) {
+            Toast.makeText(this, "Downloaded update is missing", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            prefs.edit().putString("pending_update_install", apk.absolutePath).apply()
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            Toast.makeText(this, "Allow installs from Minimal Launcher, then return here", Toast.LENGTH_LONG).show()
+            return
+        }
+        updateExecutor.execute {
+            try {
+                val installer = packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                    setAppPackageName(packageName)
+                }
+                val sessionId = installer.createSession(params)
+                installer.openSession(sessionId).use { session ->
+                    apk.inputStream().use { input ->
+                        session.openWrite("base.apk", 0, apk.length()).use { output ->
+                            input.copyTo(output)
+                            session.fsync(output)
+                        }
+                    }
+                    val statusIntent = Intent(this, MainActivity::class.java).apply {
+                        action = "app.minimallauncher.demo.UPDATE_INSTALL_STATUS"
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                        (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                    val statusReceiver = PendingIntent.getActivity(this, sessionId, statusIntent, flags)
+                    session.commit(statusReceiver.intentSender)
+                }
+            } catch (error: Exception) {
+                runOnUiThread { Toast.makeText(this, "Could not start installer: ${error.message ?: "install error"}", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
+    private fun handleInstallStatus(intent: Intent) {
+        if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1) == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            @Suppress("DEPRECATION")
+            val confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
+            confirmation?.let(::startActivity)
+        }
+    }
 
     private fun horizontalActions(items: List<Pair<String, () -> Unit>>, dim: Float = 1f, disabledIndex: Int = -1): LinearLayout {
         val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = horizontalGravity(); setPadding(dp(12), dp(2), 0, dp(8)) }

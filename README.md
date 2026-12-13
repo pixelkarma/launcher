@@ -1,0 +1,58 @@
+# Minimal Launcher
+
+A small Android launcher with a text based home screen, folders, an app drawer, themes, and adjustable clock and list styles. It is written in Kotlin with native Android views and does not require a Google account or Google Play services.
+
+## Build on macOS
+
+Install JDK 17 and Android SDK Platform 35, then build the debug APK:
+
+```sh
+./gradlew :app:assembleDebug
+```
+
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The app uses the local Android debug signing key, so keep `~/.android/debug.keystore` if you want future builds from this Mac to install as updates.
+
+To install it on a connected phone with Android Debug Bridge:
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+You can also serve the APK to a phone on the same local network:
+
+```sh
+python3 serve_apk.py
+```
+
+Open `http://<Mac-local-IP>:8765/launcher.apk` on the phone, then open the downloaded APK. Android may ask you to allow installs from the browser. Stop the server with Ctrl+C when finished.
+
+## Using the launcher
+
+Choose **Minimal Launcher** as the Home app when Android asks, or open the app's **Set as launcher** control in Settings. Tap the clock/date area and hold to open Settings. Swipe up for the app list. Long press a home item or app to see its actions; long press the home screen background to enter move mode and use the edge handles to drag items. Tapping the **+** adds an app or folder.
+
+## Check for updates
+
+Open Settings and tap **Check for updates**. This is a manual check; the app does not check in the background. If a newer GitHub Release is available, the control changes to **Update to x.y.z**. Tap it to download the APK and open Android's installer. Android displays its confirmation before replacing the installed app.
+
+The updater reads public releases from `pixelkarma/launcher`, so the GitHub repository and its releases must be publicly accessible. Android only accepts an update signed with the same key as the installed app. Releases from `release.sh` use this Mac's debug key; keep `~/.android/debug.keystore` and publish releases from the same Mac. GrapheneOS may ask you to allow Minimal Launcher to install apps the first time.
+
+## Publish a release
+
+Install GitHub CLI and sign in once:
+
+```sh
+brew install gh
+gh auth login
+```
+
+Commit or stash all changes, then run:
+
+```sh
+./release.sh
+```
+
+The script increments the patch version in `VERSION` (for example, `0.2.0` to `0.2.1`), builds the APK, writes a SHA-256 checksum, commits the new version, creates and pushes the version tag, pushes the branch, and publishes the APK as a GitHub Release. The app's manual update check uses the latest published release. Review the generated release notes on GitHub after publishing.
+
+## Fonts
+
+Bundled font files and their license notices are in `app/src/main/assets/fonts` and `app/src/main/assets/font-licenses`.
