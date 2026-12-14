@@ -282,7 +282,6 @@ class MainActivity : Activity() {
         }
         setContentView(frame)
         updateInstalling = savedInstanceState?.getBoolean("updateInstalling") == true
-        returningFromInstallSettings = savedInstanceState?.getBoolean("returningFromInstallSettings") == true
         if (updateInstalling || returningFromInstallSettings) screen = Screen.SETTINGS
         render()
     }
@@ -296,10 +295,6 @@ class MainActivity : Activity() {
         backdrop.setAnimationAllowed(window.decorView.hasWindowFocus())
         refreshApps()
         render()
-        if (returningFromInstallSettings) {
-            returningFromInstallSettings = false
-            if (canInstallUpdates() && pendingUpdateVersion != null) installDownloadedUpdate()
-        }
         ui.removeCallbacks(ticker)
         ui.post(ticker)
     }
@@ -1113,9 +1108,6 @@ class MainActivity : Activity() {
         sectionLabel("System")
         val updateLabel = when {
             updateChecking -> "Checking for updates…"
-            updateDownloading -> "Downloading update…"
-            updateInstalling -> "Updating…"
-            pendingUpdateVersion != null -> if (canInstallUpdates()) "Install downloaded update" else "Allow installs to continue"
             updateAvailable != null -> "Update to ${updateAvailable!!.version}"
             else -> "Check for updates"
         }
@@ -1190,12 +1182,20 @@ class MainActivity : Activity() {
     }
 
     private fun onUpdateButtonTap() {
-        when {
-            updateChecking || updateDownloading || updateInstalling -> Unit
-            pendingUpdateVersion != null -> installDownloadedUpdate()
-            updateAvailable != null -> downloadAndInstallUpdate(updateAvailable!!)
-            else -> checkForUpdates()
+        if (updateChecking) return
+        val release = updateAvailable
+        if (release != null) {
+            val releasePage = Uri.parse("https://github.com/pixelkarma/launcher/releases/tag")
+                .buildUpon().appendPath("v${release.version}").build()
+            val browserIntent = Intent(Intent.ACTION_VIEW, releasePage).addCategory(Intent.CATEGORY_BROWSABLE)
+            try {
+                startActivity(browserIntent)
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(this, "No browser is available to open the release page", Toast.LENGTH_LONG).show()
+            }
+            return
         }
+        checkForUpdates()
     }
 
     private fun checkForUpdates() {

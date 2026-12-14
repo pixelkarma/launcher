@@ -32,9 +32,9 @@ Choose **Launcher** as the Home app when Android asks, or open the app's **Set a
 
 ## Check for updates
 
-Open Settings and tap **Check for updates**. This is a manual check; the app does not check in the background. If a newer GitHub Release is available, the control changes to **Update to x.y.z**. Tap it to download the APK and open Android's installer. Android displays its confirmation before replacing the installed app.
+Open Settings and tap **Check for updates**. This is a manual check; the app does not check in the background. If a newer GitHub Release is available, the control changes to **Update to x.y.z**. Tap it to open that version’s GitHub release page in your browser. Download the APK there and open it from Downloads to install it.
 
-The updater reads a small manifest from the public `github.com/pixelkarma/launcher` release-download URL, then verifies the APK's SHA-256 before opening Android's installer. The repository and releases must be publicly accessible. Android only accepts an update signed with the same key as the installed app. Releases from `release.sh` use this Mac's debug key; keep `~/.android/debug.keystore` and publish releases from the same Mac. GrapheneOS may ask you to allow Launcher to install apps the first time.
+Launcher reads a small manifest from the public `github.com/pixelkarma/launcher` release-download URL to find the current release. The repository and releases must be publicly accessible. Android only accepts an update signed with the same key as the installed app. Releases from `release.sh` use this Mac's debug key; keep `~/.android/debug.keystore` and publish releases from the same Mac. Android may ask you to allow installs from the app you open the APK with.
 
 ## Publish a release
 
@@ -56,3 +56,7 @@ The script increments the patch version in `VERSION` (for example, `0.2.0` to `0
 ## Fonts
 
 Bundled font files and their license notices are in `app/src/main/assets/fonts` and `app/src/main/assets/font-licenses`.
+
+## License
+
+Launcher’s source code is released under the [Unlicense](UNLICENSE). Bundled fonts are covered by their respective license notices.
