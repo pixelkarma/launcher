@@ -932,9 +932,8 @@ class MainActivity : Activity() {
                 addMenuWithTween(actionRow)
             }
         }
-        if (hidden.isNotEmpty()) {
+        val hiddenFolder = if (hidden.isNotEmpty()) {
             val hiddenFolder = text(".hidden", listTextSize(), 1f, font = listFont).apply { setPadding(0, dp(18), 0, verticalRowPadding()); minHeight = dp(50) }
-            drawerFilterTargets.add(hiddenFolder to ".hidden")
             hiddenFolder.setOnClickListener { activeMenu = if (activeMenu == "hidden:folder") null else "hidden:folder"; render() }
             page.addView(hiddenFolder)
             if (activeMenu == "hidden:folder" || activeMenu?.startsWith("hidden:") == true) hidden.forEach { pkg ->
@@ -954,26 +953,29 @@ class MainActivity : Activity() {
                     addMenuWithTween(actionRow)
                 }
             }
+            hiddenFolder
+        } else null
+
+        fun applyFilter() {
+            val query = drawerSearchQuery.trim()
+            hiddenFolder?.visibility = if (query.isEmpty()) View.VISIBLE else View.GONE
+            drawerFilterTargets.forEach { (view, label) ->
+                val menuId = drawerActionRows[view]
+                view.visibility = if (label.contains(query, ignoreCase = true) && (menuId == null || menuId == activeMenu)) View.VISIBLE else View.GONE
+            }
         }
+
         page.addView(View(this), LinearLayout.LayoutParams(1, dp(150)))
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 drawerSearchQuery = s?.toString().orEmpty()
                 if (activeMenu != null) activeMenu = null
-                val query = drawerSearchQuery.trim()
-                drawerFilterTargets.forEach { (view, label) ->
-                    val menuId = drawerActionRows[view]
-                    view.visibility = if (label.contains(query, ignoreCase = true) && (menuId == null || menuId == activeMenu)) View.VISIBLE else View.GONE
-                }
+                applyFilter()
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        val initialQuery = drawerSearchQuery.trim()
-        drawerFilterTargets.forEach { (view, label) ->
-            val menuId = drawerActionRows[view]
-            view.visibility = if (label.contains(initialQuery, ignoreCase = true) && (menuId == null || menuId == activeMenu)) View.VISIBLE else View.GONE
-        }
+        applyFilter()
         if (keyboardOnDrawer && (drawerKeyboardPending || drawerKeyboardActive)) {
             search.requestFocus()
             ui.postDelayed({
@@ -1325,11 +1327,6 @@ class MainActivity : Activity() {
 
     private fun attachBackgroundClick() {
         // Taps on unused space dismiss inline menus and collapse open folders.
-        page.setOnLongClickListener(if (screen == Screen.HOME) View.OnLongClickListener {
-            if (reordering) finishReordering() else startReordering()
-            true
-        } else null)
-        page.isLongClickable = screen == Screen.HOME
         page.setOnClickListener {
             if (reordering) return@setOnClickListener
             if (activeMenu != null || addMenu || openFolder != null || settingsMenu != null) closeTransient()
