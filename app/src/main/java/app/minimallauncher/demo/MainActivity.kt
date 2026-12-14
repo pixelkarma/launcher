@@ -3,15 +3,12 @@ package app.minimallauncher.demo
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.PendingIntent
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.res.ColorStateList
-import android.content.pm.PackageInstaller
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -29,6 +26,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -55,7 +53,6 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import org.json.JSONArray
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -71,7 +68,7 @@ class MainActivity : Activity() {
     private lateinit var scroller: ScrollView
     private lateinit var page: LinearLayout
     private lateinit var doneButton: Button
-    private lateinit var addMenuPanel: LinearLayout
+    private lateinit var addMenuRow: LinearLayout
     private var bottomInset = 0
     private var glowAnimator: ValueAnimator? = null
     private val prefs by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
@@ -147,16 +144,16 @@ class MainActivity : Activity() {
     private var updateChecking = false
     private var updateDownloading = false
     private var updateInstalling = false
-    private val installResultListener = SharedPreferences.OnSharedPreferenceChangeListener { store, key ->
-        if (key == UPDATE_INSTALL_RESULT && updateInstalling && store.contains(key)) {
-            updateInstalling = false
-            if (store.getInt(key, PackageInstaller.STATUS_FAILURE) == PackageInstaller.STATUS_SUCCESS) {
-                updateAvailable = null
-            }
-            render()
-        }
-    }
+    private var activityResumed = false
+    private var returningFromInstallSettings = false
+    private val pendingUpdateVersion get() = prefs.getString(DOWNLOADED_UPDATE_VERSION, null)
+
     private var updateAvailable: ReleaseInfo? = null
+
+    private companion object {
+        const val UPDATE_INSTALL_REQUEST = 43
+        const val DOWNLOADED_UPDATE_VERSION = "downloaded_update_version"
+    }
 
     private data class Launchable(val label: String, val packageName: String, val activity: String, val system: Boolean)
     private data class ReleaseInfo(val version: String, val apkName: String, val apkUrl: String, val sha256: String)
@@ -277,34 +274,38 @@ class MainActivity : Activity() {
             insets
         }
         setContentView(frame)
-        prefs.registerOnSharedPreferenceChangeListener(installResultListener)
+        updateInstalling = savedInstanceState?.getBoolean("updateInstalling") == true
+        returningFromInstallSettings = savedInstanceState?.getBoolean("returningFromInstallSettings") == true
+        if (updateInstalling || returningFromInstallSettings) screen = Screen.SETTINGS
         render()
     }
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         requestingBadgeAccess = false
         NotificationDotsService.onBadgesChanged = ::refreshNotificationDots
         refreshNotificationDots()
         backdrop.setAnimationAllowed(window.decorView.hasWindowFocus())
         refreshApps()
         render()
-        val pendingUpdate = prefs.getString("pending_update_install", null)
-        if (pendingUpdate != null && (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) {
-            installDownloadedUpdate(File(pendingUpdate))
+        if (returningFromInstallSettings) {
+            returningFromInstallSettings = false
+            if (canInstallUpdates() && pendingUpdateVersion != null) installDownloadedUpdate()
         }
         ui.removeCallbacks(ticker)
         ui.post(ticker)
     }
 
     override fun onPause() {
+        activityResumed = false
         NotificationDotsService.onBadgesChanged = null
         ui.removeCallbacks(ticker)
         backdrop.setAnimationAllowed(false)
         hideDrawerKeyboard()
         reordering = false
         clearReorderViews()
-        if (!requestingBadgeAccess && !updateDownloading && !updateInstalling && !prefs.contains("pending_update_install")) {
+        if (!requestingBadgeAccess && !updateDownloading && !updateInstalling && !returningFromInstallSettings) {
             screen = Screen.HOME
         }
         openFolder = null
@@ -316,9 +317,28 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        prefs.unregisterOnSharedPreferenceChangeListener(installResultListener)
         updateExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("updateInstalling", updateInstalling)
+        outState.putBoolean("returningFromInstallSettings", returningFromInstallSettings)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != UPDATE_INSTALL_REQUEST) return
+        updateInstalling = false
+        if (resultCode == RESULT_OK) {
+            updateAvailable = null
+            UpdateApkProvider.file(this).delete()
+        } else if (resultCode != RESULT_CANCELED) {
+            Toast.makeText(this, "Android could not install the update", Toast.LENGTH_LONG).show()
+        }
+        render()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -374,10 +394,10 @@ class MainActivity : Activity() {
             }
             val slop = ViewConfiguration.get(this).scaledTouchSlop
             if (addMenu && kotlin.math.abs(dx) <= slop && kotlin.math.abs(dy) <= slop) {
-                addMenuPanel.getLocationOnScreen(pageLocation)
+                addMenuRow.getLocationOnScreen(pageLocation)
                 val x = event.rawX - pageLocation[0]
                 val y = event.rawY - pageLocation[1]
-                if (x < 0 || x >= addMenuPanel.width || y < 0 || y >= addMenuPanel.height) {
+                if (x < 0 || x >= addMenuRow.width || y < 0 || y >= addMenuRow.height) {
                     cancelChildTouch(event)
                     closeTransient()
                     return true
@@ -491,12 +511,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
-        addMenuPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
-            addView(addRow, LinearLayout.LayoutParams(-2, -2))
-        }
-        val toggle = text(if (addMenu) "×" else "+", max(20f, listTextSize()),
+        addMenuRow = addRow
+        val toggle = text(if (addMenu) "×" else "●", max(24f, listTextSize()),
             alpha = if (activeMenu != null || openFolder != null) .5f else 1f).apply {
             minWidth = dp(48)
             minHeight = dp(48)
@@ -512,33 +528,38 @@ class MainActivity : Activity() {
         }
         addRow.addView(toggle)
         if (addMenu) {
-            val addApp = text("App", listTextSize(), font = listFont).apply {
-                minHeight = dp(48)
-                gravity = Gravity.CENTER_VERTICAL
-                setOnClickListener {
+            val actions = listOf(
+                "App" to {
                     chooseApp("Add app to home") { app ->
                         home.add(HomeItem(newId(), app.label, app.packageName))
                         saveState()
                         addMenu = false
                         render()
                     }
+                },
+                "Folder" to { addFolder() },
+                "Arrange" to { startReordering() }
+            )
+            val gap = dp(16)
+            val buttons = actions.map { (title, action) ->
+                text(title, listTextSize(), font = listFont).apply {
+                    minHeight = dp(48)
+                    gravity = Gravity.CENTER_VERTICAL
+                    isSingleLine = true
+                    setOnClickListener { action() }
                 }
             }
-            val addFolder = text("Folder", listTextSize(), font = listFont).apply {
-                minHeight = dp(48)
-                gravity = Gravity.CENTER_VERTICAL
-                setOnClickListener { addFolder() }
+            val available = page.width - dp(48) - gap * (buttons.size - 1)
+            val textWidth = buttons.sumOf { it.paint.measureText(it.text.toString()).toDouble() }
+            val scale = if (available > 0 && available < textWidth) (available / textWidth).toFloat() else 1f
+            buttons.forEachIndexed { index, button ->
+                if (scale < 1f) button.setTextSize(TypedValue.COMPLEX_UNIT_PX, button.textSize * scale)
+                addRow.addView(button, LinearLayout.LayoutParams(-2, -2).apply {
+                    if (index > 0) leftMargin = gap
+                })
             }
-            addRow.addView(addApp)
-            addRow.addView(addFolder, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(24) })
-            val arrange = text("Arrange", listTextSize(), font = listFont).apply {
-                minHeight = dp(48)
-                gravity = Gravity.CENTER_VERTICAL
-                setOnClickListener { startReordering() }
-            }
-            addMenuPanel.addView(arrange, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(48) })
         }
-        page.addView(addMenuPanel, LinearLayout.LayoutParams(-2, -2))
+        page.addView(addRow, LinearLayout.LayoutParams(-2, -2))
         attachBackgroundClick()
     }
 
@@ -1064,7 +1085,7 @@ class MainActivity : Activity() {
             updateChecking -> "Checking for updates…"
             updateDownloading -> "Downloading update…"
             updateInstalling -> "Updating…"
-            prefs.contains("pending_update_install") -> "Allow installs to continue"
+            pendingUpdateVersion != null -> if (canInstallUpdates()) "Install downloaded update" else "Allow installs to continue"
             updateAvailable != null -> "Update to ${updateAvailable!!.version}"
             else -> "Check for updates"
         }
@@ -1139,10 +1160,9 @@ class MainActivity : Activity() {
     }
 
     private fun onUpdateButtonTap() {
-        val pendingApk = prefs.getString("pending_update_install", null)
         when {
             updateChecking || updateDownloading || updateInstalling -> Unit
-            pendingApk != null -> installDownloadedUpdate(File(pendingApk))
+            pendingUpdateVersion != null -> installDownloadedUpdate()
             updateAvailable != null -> downloadAndInstallUpdate(updateAvailable!!)
             else -> checkForUpdates()
         }
@@ -1209,15 +1229,17 @@ class MainActivity : Activity() {
         render()
         updateExecutor.execute {
             try {
-                val updateDir = File(cacheDir, "updates").apply { mkdirs() }
-                val apk = File(updateDir, "Launcher-${release.version}.apk")
+                val apk = UpdateApkProvider.file(this)
                 val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 20_000
                     readTimeout = 30_000
                     setRequestProperty("User-Agent", "Launcher")
                 }
-                connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
-                connection.disconnect()
+                try {
+                    connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
+                } finally {
+                    connection.disconnect()
+                }
                 if (apk.length() == 0L) throw IllegalStateException("The downloaded APK is empty")
                 val actualHash = MessageDigest.getInstance("SHA-256").digest(apk.readBytes())
                     .joinToString("") { byte -> "%02x".format(byte) }
@@ -1227,7 +1249,8 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     updateDownloading = false
-                    installDownloadedUpdate(apk)
+                    prefs.edit().putString(DOWNLOADED_UPDATE_VERSION, release.version).apply()
+                    if (activityResumed) installDownloadedUpdate() else render()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
@@ -1239,50 +1262,47 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun installDownloadedUpdate(apk: File) {
-        if (!apk.isFile) {
-            prefs.edit().remove("pending_update_install").apply()
-            Toast.makeText(this, "Downloaded update is missing", Toast.LENGTH_LONG).show()
+    private fun canInstallUpdates() = Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
+
+    @Suppress("DEPRECATION")
+    private fun installDownloadedUpdate() {
+        val version = pendingUpdateVersion ?: return
+        val apk = UpdateApkProvider.file(this)
+        val installed = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
+        if (compareVersions(version, installed) <= 0 || !apk.isFile) {
+            prefs.edit().remove(DOWNLOADED_UPDATE_VERSION).apply()
             render()
             return
         }
-        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-            prefs.edit().putString("pending_update_install", apk.absolutePath).apply()
-            render()
-            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-            Toast.makeText(this, "Allow installs from Launcher, then return here", Toast.LENGTH_LONG).show()
-            return
-        }
-        prefs.edit().remove("pending_update_install").remove(UPDATE_INSTALL_RESULT).apply()
-        updateInstalling = true
-        render()
-        updateExecutor.execute {
+        if (!canInstallUpdates()) {
             try {
-                val installer = packageManager.packageInstaller
-                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                    setAppPackageName(packageName)
-                }
-                val sessionId = installer.createSession(params)
-                installer.openSession(sessionId).use { session ->
-                    apk.inputStream().use { input ->
-                        session.openWrite("base.apk", 0, apk.length()).use { output ->
-                            input.copyTo(output)
-                            session.fsync(output)
-                        }
-                    }
-                    val statusIntent = Intent(this, UpdateInstallStatusActivity::class.java)
-                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                        (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                    val statusReceiver = PendingIntent.getActivity(this, sessionId, statusIntent, flags)
-                    session.commit(statusReceiver.intentSender)
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    updateInstalling = false
-                    Toast.makeText(this, "Could not start installer: ${error.message ?: "install error"}", Toast.LENGTH_LONG).show()
-                    render()
-                }
+                returningFromInstallSettings = true
+                render()
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                Toast.makeText(this, "Allow installs from Launcher, then return here", Toast.LENGTH_LONG).show()
+            } catch (_: ActivityNotFoundException) {
+                returningFromInstallSettings = false
+                Toast.makeText(this, "Install permission settings are unavailable", Toast.LENGTH_LONG).show()
             }
+            return
+        }
+        val install = Intent(Intent.ACTION_INSTALL_PACKAGE, UpdateApkProvider.uri(this)).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(Intent.EXTRA_RETURN_RESULT, true)
+        }
+        try {
+            updateInstalling = true
+            render()
+            startActivityForResult(install, UPDATE_INSTALL_REQUEST)
+            prefs.edit().remove(DOWNLOADED_UPDATE_VERSION).apply()
+        } catch (_: ActivityNotFoundException) {
+            updateInstalling = false
+            Toast.makeText(this, "Android's package installer is unavailable", Toast.LENGTH_LONG).show()
+            render()
+        } catch (_: SecurityException) {
+            updateInstalling = false
+            Toast.makeText(this, "Android blocked the install request", Toast.LENGTH_LONG).show()
+            render()
         }
     }
 

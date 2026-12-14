@@ -29,11 +29,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".UpdateInstallStatusActivity"
+        <provider
+            android:name=".UpdateApkProvider"
+            android:authorities="${applicationId}.update"
             android:exported="false"
-            android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.NoDisplay" />
+            android:grantUriPermissions="true" />
         <service
             android:name=".NotificationDotsService"
             android:exported="false"
