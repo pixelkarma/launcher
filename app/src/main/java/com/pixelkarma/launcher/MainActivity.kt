@@ -1,4 +1,4 @@
-package app.minimallauncher.demo
+package com.pixelkarma.launcher
 
 import android.animation.ValueAnimator
 import android.app.Activity
@@ -1246,6 +1246,10 @@ class MainActivity : Activity() {
                 if (!actualHash.equals(release.sha256, ignoreCase = true)) {
                     apk.delete()
                     throw IllegalStateException("The APK checksum does not match")
+                }
+                if (packageManager.getPackageArchiveInfo(apk.absolutePath, 0)?.packageName != packageName) {
+                    apk.delete()
+                    throw IllegalStateException("This APK is for a different application ID")
                 }
                 runOnUiThread {
                     updateDownloading = false

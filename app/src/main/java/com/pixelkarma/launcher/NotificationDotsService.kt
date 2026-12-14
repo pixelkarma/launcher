@@ -1,4 +1,4 @@
-package app.minimallauncher.demo
+package com.pixelkarma.launcher
 
 import android.app.NotificationManager
 import android.content.ComponentName

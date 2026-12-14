@@ -14,11 +14,11 @@ val (launcherMajor, launcherMinor, launcherPatch) = launcherVersionParts.map { i
 require(launcherMinor < 1000 && launcherPatch < 1000) { "MINOR and PATCH version numbers must be below 1000" }
 
 android {
-    namespace = "app.minimallauncher.demo"
+    namespace = "com.pixelkarma.launcher"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "app.minimallauncher.demo"
+        applicationId = "com.pixelkarma.launcher"
         minSdk = 24
         targetSdk = 35
         versionCode = launcherMajor * 1_000_000 + launcherMinor * 1_000 + launcherPatch

@@ -1,4 +1,4 @@
-package app.minimallauncher.demo
+package com.pixelkarma.launcher
 
 import android.content.ContentProvider
 import android.content.ContentValues
