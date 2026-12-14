@@ -11,6 +11,8 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -56,11 +58,13 @@ import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** Minimal, offline-first home screen. All UI is native Android Views. */
 class MainActivity : Activity() {
@@ -72,6 +76,7 @@ class MainActivity : Activity() {
     private var bottomInset = 0
     private var glowAnimator: ValueAnimator? = null
     private val prefs by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
+    private val installedVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0" }
     private val ui = Handler(Looper.getMainLooper())
     private val updateExecutor = Executors.newSingleThreadExecutor()
     private val apps = mutableListOf<Launchable>()
@@ -81,7 +86,7 @@ class MainActivity : Activity() {
     private var badgedPackages = emptySet<String>()
     private var requestingBadgeAccess = false
     private val notificationDotsEnabled get() = prefs.getBoolean("notification_dots", false)
-    private val drawerFilterTargets = mutableListOf<Pair<View, String>>()
+    private val drawerFilterTargets = mutableListOf<Pair<View, List<String>>>()
     private val drawerActionRows = mutableMapOf<View, String>()
     private val typefaceCache = mutableMapOf<String, Typeface>()
     private val bundledFontFiles = mapOf(
@@ -98,7 +103,7 @@ class MainActivity : Activity() {
     private var listSize = 1
     private var lineHeight = 1
     private var clockSize = 1
-    private var clockType = 0
+    private var clockType = DEFAULT_CLOCK_TYPE
     private var use24Hour = true
     private var motion = 0
     private var listFont = "System"
@@ -151,8 +156,10 @@ class MainActivity : Activity() {
     private var updateAvailable: ReleaseInfo? = null
 
     private companion object {
+        const val DEFAULT_CLOCK_TYPE = 2
         const val UPDATE_INSTALL_REQUEST = 43
         const val DOWNLOADED_UPDATE_VERSION = "downloaded_update_version"
+        val DRAWER_SEARCH_SEPARATORS = Regex("[^\\p{L}\\p{N}]+")
     }
 
     private data class Launchable(val label: String, val packageName: String, val activity: String, val system: Boolean)
@@ -446,9 +453,19 @@ class MainActivity : Activity() {
 
     private fun renderHome() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = alignmentGravity(); setPadding(0, dp(16), 0, dp(24)) }
-        val clockText = text("", clockTextSize(), alpha = 1f, font = clockFont).apply { isClickable = false; isFocusable = false; isSingleLine = true }
-        val date = text("", 16f, alpha = .78f, font = clockFont).apply {
-            setPadding(0, dp(8), 0, 0)
+        val isProgress = clockType == 2
+        val dateSize = 16f
+        val clockText = text("", if (isProgress) dateSize + 1f else clockTextSize(), font = clockFont).apply {
+            isClickable = false
+            isFocusable = false
+            isSingleLine = true
+            if (isProgress) {
+                setTextColor(Color.WHITE)
+                typeface = Typeface.create(typeface, Typeface.BOLD)
+            }
+        }
+        val date = text("", dateSize, alpha = .78f, font = clockFont).apply {
+            setPadding(0, dp(if (isProgress) 2 else 8), 0, 0)
             typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(typeface, 500, false) else Typeface.create(typeface, Typeface.BOLD)
             maxLines = 2
             isSingleLine = false
@@ -465,7 +482,7 @@ class MainActivity : Activity() {
             if (!reordering) { screen = Screen.SETTINGS; activeMenu = null; settingsMenu = null; addMenu = false; render() }
             true
         }
-        liveClockView = clockText
+        liveClockView = clockText.takeIf { clockType != 1 }
         liveDateView = date
         liveBatteryView = if (clockType > 0) batteryDate else null
         if (clockType == 0) header.addView(clockText)
@@ -486,13 +503,14 @@ class MainActivity : Activity() {
             }
             analogRow.addView(face)
             analogRow.addView(side, LinearLayout.LayoutParams(0, -2, 1f))
+            if (isProgress) side.addView(clockText, LinearLayout.LayoutParams(-1, -2))
             side.addView(date, LinearLayout.LayoutParams(-1, -2))
             side.addView(batteryDate, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
             header.addView(analogRow)
         }
         if (clockType == 0) header.addView(date)
         page.addView(header, LinearLayout.LayoutParams(-1, -2))
-        refreshClockText(clockText, date, if (clockType > 0) batteryDate else null)
+        refreshClockText()
         home.forEach { item ->
             addHomeItem(item)
             if (item.id == openFolder) {
@@ -890,6 +908,9 @@ class MainActivity : Activity() {
             }
         }
 
+    private fun drawerSearchKey(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFD).replace(DRAWER_SEARCH_SEPARATORS, "")
+
     private fun renderDrawer() {
         drawerFilterTargets.clear()
         drawerActionRows.clear()
@@ -913,9 +934,10 @@ class MainActivity : Activity() {
             val id = "drawer:${app.packageName}"
             val dim = when { activeMenu == id -> 1f; activeMenu != null -> .5f; else -> 1f }
             val label = drawerAppLabel(app)
+            val searchNames = listOf(displayLabel(app), app.label)
             val row = drawerAppRow(label, dim)
             bindBadgeLabel(app.packageName, row, label)
-            drawerFilterTargets.add(row to label.toString())
+            drawerFilterTargets.add(row to searchNames)
             row.setOnClickListener { if (activeMenu != null) { activeMenu = null; render() } else launch(app) }
             row.setOnLongClickListener { activeMenu = id; render(); true }
             page.addView(row)
@@ -928,7 +950,7 @@ class MainActivity : Activity() {
                     (if (uninstallable) "Uninstall" else "Uninstall") to { if (uninstallable) uninstallApp(app) else Toast.makeText(this, "This app is managed by the system", Toast.LENGTH_SHORT).show() }
                 ), dim = 1f, disabledIndex = if (uninstallable) -1 else 3)
                 drawerActionRows[actionRow] = id
-                drawerFilterTargets.add(actionRow to label.toString())
+                drawerFilterTargets.add(actionRow to searchNames)
                 addMenuWithTween(actionRow)
             }
         }
@@ -940,16 +962,17 @@ class MainActivity : Activity() {
                 val app = apps.firstOrNull { it.packageName == pkg } ?: return@forEach
                 val id = "hidden:$pkg"
                 val label = drawerAppLabel(app)
+                val searchNames = listOf(displayLabel(app), app.label)
                 val row = drawerAppRow(label, inset = dp(10))
                 bindBadgeLabel(app.packageName, row, label)
-                drawerFilterTargets.add(row to label.toString())
+                drawerFilterTargets.add(row to searchNames)
                 row.setOnClickListener { if (activeMenu == id) { activeMenu = null; render() } else launch(app) }
                 row.setOnLongClickListener { activeMenu = id; render(); true }
                 page.addView(row)
                 if (activeMenu == id) {
                     val actionRow = horizontalActions(listOf("Show" to { hidden.remove(pkg); saveState(); activeMenu = null; render() }, "Info" to { openAppInfo(app) }), dim = 1f)
                     drawerActionRows[actionRow] = id
-                    drawerFilterTargets.add(actionRow to label.toString())
+                    drawerFilterTargets.add(actionRow to searchNames)
                     addMenuWithTween(actionRow)
                 }
             }
@@ -958,10 +981,15 @@ class MainActivity : Activity() {
 
         fun applyFilter() {
             val query = drawerSearchQuery.trim()
+            val searchKey = drawerSearchKey(query)
             hiddenFolder?.visibility = if (query.isEmpty()) View.VISIBLE else View.GONE
-            drawerFilterTargets.forEach { (view, label) ->
+            drawerFilterTargets.forEach { (view, names) ->
                 val menuId = drawerActionRows[view]
-                view.visibility = if (label.contains(query, ignoreCase = true) && (menuId == null || menuId == activeMenu)) View.VISIBLE else View.GONE
+                val matches = names.any { name ->
+                    name.contains(query, ignoreCase = true) ||
+                        (searchKey.isNotEmpty() && drawerSearchKey(name).contains(searchKey, ignoreCase = true))
+                }
+                view.visibility = if (matches && (menuId == null || menuId == activeMenu)) View.VISIBLE else View.GONE
             }
         }
 
@@ -1091,7 +1119,7 @@ class MainActivity : Activity() {
             updateAvailable != null -> "Update to ${updateAvailable!!.version}"
             else -> "Check for updates"
         }
-        settingButton(updateLabel) { onUpdateButtonTap() }
+        setting(updateLabel, installedVersion) { onUpdateButtonTap() }
         val setLauncherLabel = when {
             isHomeRoleHeld() -> "Launcher selected"
             Build.VERSION.SDK_INT >= 29 -> "Set as launcher"
@@ -1194,8 +1222,7 @@ class MainActivity : Activity() {
                         json.getString("sha256")
                     )
                 }.also { connection.disconnect() }
-                val installed = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
-                val newer = compareVersions(release.version, installed) > 0
+                val newer = compareVersions(release.version, installedVersion) > 0
                 runOnUiThread {
                     updateChecking = false
                     updateAvailable = release.takeIf { newer }
@@ -1274,8 +1301,7 @@ class MainActivity : Activity() {
     private fun installDownloadedUpdate() {
         val version = pendingUpdateVersion ?: return
         val apk = UpdateApkProvider.file(this)
-        val installed = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
-        if (compareVersions(version, installed) <= 0 || !apk.isFile) {
+        if (compareVersions(version, installedVersion) <= 0 || !apk.isFile) {
             prefs.edit().remove(DOWNLOADED_UPDATE_VERSION).apply()
             render()
             return
@@ -1465,7 +1491,7 @@ class MainActivity : Activity() {
     private fun loadState() {
         alignment = prefs.getInt("alignment", 0).coerceIn(0, 2)
         listSize = prefs.getInt("listSize", 1).coerceIn(0, 2); lineHeight = prefs.getInt("lineHeight", 1).coerceIn(0, 2)
-        clockSize = prefs.getInt("clockSize", 1).coerceIn(0, 2); clockType = prefs.getInt("clockType", 0).coerceIn(0, 2)
+        clockSize = prefs.getInt("clockSize", 1).coerceIn(0, 2); clockType = prefs.getInt("clockType", DEFAULT_CLOCK_TYPE).coerceIn(0, 2)
         use24Hour = prefs.getBoolean("use24Hour", true)
         motion = prefs.getInt("motion", 0).coerceIn(0, 2); listFont = prefs.getString("listFont", "System") ?: "System"; clockFont = prefs.getString("clockFont", "System") ?: "System"
         showSeconds = prefs.getBoolean("seconds", false); showStatusBar = prefs.getBoolean("statusBar", true); keyboardOnDrawer = prefs.getBoolean("keyboardOnDrawer", true); themeId = prefs.getString("theme", "dusk") ?: "dusk"
@@ -1493,7 +1519,7 @@ class MainActivity : Activity() {
             .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId).putString("swipeRight", swipeRight).apply()
     }
 
-    private fun refreshClockText(clockView: TextView? = liveClockView, dateView: TextView? = liveDateView, batteryView: TextView? = liveBatteryView) {
+    private fun refreshClockText() {
         val time = SimpleDateFormat(timePattern(), Locale.getDefault()).format(Date())
         val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { intent ->
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1); val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100); if (level >= 0) "${level * 100 / scale}%" else ""
@@ -1507,9 +1533,9 @@ class MainActivity : Activity() {
             val markerStart = time.indexOfLast { it.isWhitespace() || it == '\u00a0' }.coerceAtLeast(0)
             SpannableString(time).apply { setSpan(RelativeSizeSpan(.45f), markerStart, time.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
         } else time
-        clockView?.text = clockLabel
-        dateView?.text = dateText
-        batteryView?.text = battery
+        liveClockView?.text = clockLabel
+        liveDateView?.text = dateText
+        liveBatteryView?.text = battery
     }
 
     private fun timePattern() = when {
@@ -1615,11 +1641,28 @@ private class AnalogFace(context: Context) : View(context) {
 
 private class ProgressFace(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var color = 0xffffffff.toInt()
+    private var color = Color.WHITE
     private var showSeconds = false
+    private var dotFill: BitmapShader? = null
 
-    fun setColor(value: Int) { color = value }
+    fun setColor(value: Int) {
+        if (color != value) {
+            color = value
+            dotFill = null
+            invalidate()
+        }
+    }
+
     fun setSeconds(value: Boolean) { showSeconds = value }
+
+    private fun createDotFill(): BitmapShader {
+        val spacing = (4f * resources.displayMetrics.density).roundToInt().coerceAtLeast(2)
+        val tile = Bitmap.createBitmap(spacing, spacing, Bitmap.Config.ARGB_8888)
+        val midpoint = spacing / 2f
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = this@ProgressFace.color }
+        Canvas(tile).drawCircle(midpoint, midpoint, spacing * .23f, dotPaint)
+        return BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -1639,7 +1682,9 @@ private class ProgressFace(context: Context) : View(context) {
         val elapsedSeconds = hour * 3600 + minute * 60 + second
         val progress = elapsedSeconds / 86_400f
         paint.color = color
+        paint.shader = dotFill ?: createDotFill().also { dotFill = it }
         canvas.drawArc(bounds, -90f, progress * 360f, true, paint)
+        paint.shader = null
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = max(2f, resources.displayMetrics.density * 1.5f)
