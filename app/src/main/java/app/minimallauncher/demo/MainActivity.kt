@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.PendingIntent
 import android.app.role.RoleManager
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -39,6 +40,8 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.text.Editable
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.style.RelativeSizeSpan
@@ -68,7 +71,7 @@ class MainActivity : Activity() {
     private lateinit var scroller: ScrollView
     private lateinit var page: LinearLayout
     private lateinit var doneButton: Button
-    private lateinit var addMenuRow: LinearLayout
+    private lateinit var addMenuPanel: LinearLayout
     private var bottomInset = 0
     private var glowAnimator: ValueAnimator? = null
     private val prefs by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
@@ -77,6 +80,10 @@ class MainActivity : Activity() {
     private val apps = mutableListOf<Launchable>()
     private val home = mutableListOf<HomeItem>()
     private val hidden = linkedSetOf<String>()
+    private val badgeLabels = mutableMapOf<String, MutableList<Pair<TextView, CharSequence>>>()
+    private var badgedPackages = emptySet<String>()
+    private var requestingBadgeAccess = false
+    private val notificationDotsEnabled get() = prefs.getBoolean("notification_dots", false)
     private val drawerFilterTargets = mutableListOf<Pair<View, String>>()
     private val drawerActionRows = mutableMapOf<View, String>()
     private val typefaceCache = mutableMapOf<String, Typeface>()
@@ -133,7 +140,7 @@ class MainActivity : Activity() {
     }
     private var pressY = 0f
     private var pressX = 0f
-    private var pressedNearRightEdge = false
+    private var pressedInDrawerSwipeArea = false
     private var liveClockView: TextView? = null
     private var liveDateView: TextView? = null
     private var liveBatteryView: TextView? = null
@@ -276,6 +283,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        requestingBadgeAccess = false
+        NotificationDotsService.onBadgesChanged = ::refreshNotificationDots
+        refreshNotificationDots()
         backdrop.setAnimationAllowed(window.decorView.hasWindowFocus())
         refreshApps()
         render()
@@ -288,12 +298,13 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        NotificationDotsService.onBadgesChanged = null
         ui.removeCallbacks(ticker)
         backdrop.setAnimationAllowed(false)
         hideDrawerKeyboard()
         reordering = false
         clearReorderViews()
-        if (!updateDownloading && !updateInstalling && !prefs.contains("pending_update_install")) {
+        if (!requestingBadgeAccess && !updateDownloading && !updateInstalling && !prefs.contains("pending_update_install")) {
             screen = Screen.HOME
         }
         openFolder = null
@@ -319,7 +330,20 @@ class MainActivity : Activity() {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             pressY = event.rawY
             pressX = event.rawX
-            pressedNearRightEdge = event.x >= window.decorView.width - dp(48)
+            val decor = window.decorView
+            var rightGestureInset = 0
+            var bottomGestureInset = 0
+            if (Build.VERSION.SDK_INT >= 29) {
+                @Suppress("DEPRECATION")
+                val gestures = decor.rootWindowInsets?.systemGestureInsets
+                rightGestureInset = gestures?.right ?: 0
+                bottomGestureInset = gestures?.bottom ?: 0
+            }
+            // Give the app a wide start area immediately inside Android's Back gesture.
+            val distanceFromRight = decor.width - event.x
+            pressedInDrawerSwipeArea = distanceFromRight >= rightGestureInset &&
+                distanceFromRight <= rightGestureInset + dp(112) &&
+                event.y < decor.height - bottomGestureInset
         }
         if (screen == Screen.HOME && reordering) {
             return dispatchReorderTouch(event)
@@ -327,8 +351,8 @@ class MainActivity : Activity() {
         if (screen == Screen.HOME && event.actionMasked == MotionEvent.ACTION_UP) {
             val dy = event.rawY - pressY
             val dx = event.rawX - pressX
-            if (kotlin.math.abs(dx) > dp(80) && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
-                if (dx < 0 && pressedNearRightEdge) {
+            if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                if (dx < -dp(64) && pressedInDrawerSwipeArea) {
                     cancelChildTouch(event)
                     screen = Screen.DRAWER
                     drawerKeyboardPending = keyboardOnDrawer
@@ -339,7 +363,7 @@ class MainActivity : Activity() {
                     render()
                     return true
                 }
-                if (dx > 0) {
+                if (dx > dp(80)) {
                     val shortcut = apps.firstOrNull { it.packageName == swipeRight }
                     if (shortcut != null) {
                         cancelChildTouch(event)
@@ -350,10 +374,10 @@ class MainActivity : Activity() {
             }
             val slop = ViewConfiguration.get(this).scaledTouchSlop
             if (addMenu && kotlin.math.abs(dx) <= slop && kotlin.math.abs(dy) <= slop) {
-                addMenuRow.getLocationOnScreen(pageLocation)
+                addMenuPanel.getLocationOnScreen(pageLocation)
                 val x = event.rawX - pageLocation[0]
                 val y = event.rawY - pageLocation[1]
-                if (x < 0 || x >= addMenuRow.width || y < 0 || y >= addMenuRow.height) {
+                if (x < 0 || x >= addMenuPanel.width || y < 0 || y >= addMenuPanel.height) {
                     cancelChildTouch(event)
                     closeTransient()
                     return true
@@ -385,6 +409,7 @@ class MainActivity : Activity() {
 
     private fun render() {
         clearReorderViews()
+        badgeLabels.clear()
         page.removeAllViews()
         page.gravity = when (alignment) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
         when (screen) {
@@ -466,13 +491,17 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
-        addMenuRow = addRow
+        addMenuPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            addView(addRow, LinearLayout.LayoutParams(-2, -2))
+        }
         val toggle = text(if (addMenu) "×" else "+", max(20f, listTextSize()),
             alpha = if (activeMenu != null || openFolder != null) .5f else 1f).apply {
             minWidth = dp(48)
             minHeight = dp(48)
             gravity = Gravity.CENTER_VERTICAL
-            contentDescription = if (addMenu) "Close add menu" else "Add app or folder"
+            contentDescription = if (addMenu) "Close add menu" else "Open add menu"
             setOnClickListener {
                 if (activeMenu != null || openFolder != null) closeTransient()
                 else {
@@ -502,8 +531,14 @@ class MainActivity : Activity() {
             }
             addRow.addView(addApp)
             addRow.addView(addFolder, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(24) })
+            val arrange = text("Arrange", listTextSize(), font = listFont).apply {
+                minHeight = dp(48)
+                gravity = Gravity.CENTER_VERTICAL
+                setOnClickListener { startReordering() }
+            }
+            addMenuPanel.addView(arrange, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(48) })
         }
-        page.addView(addRow, LinearLayout.LayoutParams(-2, -2))
+        page.addView(addMenuPanel, LinearLayout.LayoutParams(-2, -2))
         attachBackgroundClick()
     }
 
@@ -523,6 +558,7 @@ class MainActivity : Activity() {
             isClickable = false
             isFocusable = false
         }
+        item.packageName?.let { bindBadgeLabel(it, label, title) }
         val row = createHomeHitArea(label)
         row.alpha = dim
         row.setOnClickListener {
@@ -552,7 +588,8 @@ class MainActivity : Activity() {
         val id = "child:${folder.id}:$index"
         val selected = activeMenu == id
         val alpha = if (activeMenu != null && !selected) .5f else 1f
-        val label = text(folder.childTitles[app.packageName] ?: displayLabel(app), listTextSize(), font = listFont).apply {
+        val title = folder.childTitles[app.packageName] ?: displayLabel(app)
+        val label = text(title, listTextSize(), font = listFont).apply {
             val left = when (alignment) { 0 -> dp(20); 1 -> dp(36); else -> dp(4) }
             val right = if (alignment == 2) dp(20) else dp(4)
             setPadding(left, verticalRowPadding(), right, verticalRowPadding())
@@ -561,6 +598,7 @@ class MainActivity : Activity() {
             isClickable = false
             isFocusable = false
         }
+        bindBadgeLabel(app.packageName, label, title)
         val row = createHomeHitArea(label)
         row.alpha = alpha
         row.setOnClickListener {
@@ -590,6 +628,13 @@ class MainActivity : Activity() {
 
     private fun toggleFolder(item: HomeItem) {
         openFolder = if (openFolder == item.id) null else item.id
+        render()
+    }
+
+    private fun startReordering() {
+        reordering = true
+        activeMenu = null
+        addMenu = false
         render()
     }
 
@@ -848,6 +893,7 @@ class MainActivity : Activity() {
             val dim = when { activeMenu == id -> 1f; activeMenu != null -> .5f; else -> 1f }
             val label = drawerAppLabel(app)
             val row = drawerAppRow(label, dim)
+            bindBadgeLabel(app.packageName, row, label)
             drawerFilterTargets.add(row to label.toString())
             row.setOnClickListener { if (activeMenu != null) { activeMenu = null; render() } else launch(app) }
             row.setOnLongClickListener { activeMenu = id; render(); true }
@@ -875,6 +921,7 @@ class MainActivity : Activity() {
                 val id = "hidden:$pkg"
                 val label = drawerAppLabel(app)
                 val row = drawerAppRow(label, inset = dp(10))
+                bindBadgeLabel(app.packageName, row, label)
                 drawerFilterTargets.add(row to label.toString())
                 row.setOnClickListener { if (activeMenu == id) { activeMenu = null; render() } else launch(app) }
                 row.setOnLongClickListener { activeMenu = id; render(); true }
@@ -919,6 +966,43 @@ class MainActivity : Activity() {
         attachBackgroundClick()
     }
 
+    private fun bindBadgeLabel(packageName: String, view: TextView, title: CharSequence) {
+        badgeLabels.getOrPut(packageName) { mutableListOf() }.add(view to title)
+        if (packageName in badgedPackages) view.text = withNotificationDot(title)
+    }
+
+    private fun withNotificationDot(title: CharSequence): CharSequence =
+        SpannableStringBuilder().apply {
+            if (alignment == 2) append("● ")
+            append(title)
+            if (alignment != 2) append(" ●")
+            val dot = if (alignment == 2) 0 else length - 1
+            setSpan(RelativeSizeSpan(.78f), dot, dot + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+
+    private fun refreshNotificationDots() {
+        val packages = if (notificationDotsEnabled && NotificationDotsService.hasAccess(this)) {
+            NotificationDotsService.packagesWithBadges()
+        } else emptySet()
+        val changedPackages = (badgedPackages - packages) + (packages - badgedPackages)
+        badgedPackages = packages
+        for (pkg in changedPackages) {
+            badgeLabels[pkg]?.forEach { (view, title) ->
+                view.text = if (pkg in packages) withNotificationDot(title) else title
+            }
+        }
+    }
+
+    private fun requestBadgeAccess() {
+        try {
+            requestingBadgeAccess = true
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        } catch (_: ActivityNotFoundException) {
+            requestingBadgeAccess = false
+            Toast.makeText(this, "Notification access settings are unavailable", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun renderSettings() {
         sectionLabel("General")
         setting("Align", listOf("Left", "Center", "Right")[alignment]) { alignment = (alignment + 1) % 3; saveState(); render() }
@@ -926,6 +1010,14 @@ class MainActivity : Activity() {
         settingToggle("Keyboard on app list", keyboardOnDrawer) {
             keyboardOnDrawer = it; saveState()
             if (!it) hideDrawerKeyboard()
+        }
+        settingToggle("Notification dots", notificationDotsEnabled) { enabled ->
+            prefs.edit().putBoolean("notification_dots", enabled).apply()
+            refreshNotificationDots()
+            render()
+        }
+        if (notificationDotsEnabled && !NotificationDotsService.hasAccess(this)) {
+            settingButton("Grant notification access") { requestBadgeAccess() }
         }
         setting("Swipe right", swipeTargetLabel(swipeRight)) { chooseSwipeRightTarget() }
         sectionLabel("Menu")
@@ -1210,13 +1302,7 @@ class MainActivity : Activity() {
     private fun attachBackgroundClick() {
         // Taps on unused space dismiss inline menus and collapse open folders.
         page.setOnLongClickListener(if (screen == Screen.HOME) View.OnLongClickListener {
-            if (reordering) finishReordering()
-            else {
-                reordering = true
-                activeMenu = null
-                addMenu = false
-                render()
-            }
+            if (reordering) finishReordering() else startReordering()
             true
         } else null)
         page.isLongClickable = screen == Screen.HOME
