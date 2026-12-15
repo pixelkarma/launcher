@@ -28,6 +28,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.provider.Telephony
+import android.telecom.TelecomManager
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -100,6 +102,9 @@ class MainActivity : Activity() {
     private var settingsMenu: String? = null
     private var addMenu = false
     private var alignment = 0
+    private var drawerAlignment = 0
+    private var drawerFont = "System"
+    private var drawerSize = 1
     private var listSize = 1
     private var lineHeight = 1
     private var clockSize = 1
@@ -234,7 +239,7 @@ class MainActivity : Activity() {
         }
         loadState()
         refreshApps()
-        if (home.isEmpty()) seedHome()
+        if (!prefs.contains("home")) seedHome()
         backdrop = NativeBackdrop(this)
         backdrop.setTheme(currentTheme(), motion)
         scroller = ScrollView(this).apply {
@@ -253,19 +258,8 @@ class MainActivity : Activity() {
         val frame = FrameLayout(this)
         frame.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
         frame.addView(scroller, FrameLayout.LayoutParams(-1, -1))
-        doneButton = Button(this).apply {
-            text = "Done"
-            isAllCaps = false
-            textSize = 16f
-            setTextColor(Color.BLACK)
-            setPadding(dp(24), 0, dp(24), 0)
+        doneButton = pillButton("Done").apply {
             minWidth = dp(96)
-            background = RippleDrawable(ColorStateList.valueOf(0x26000000), GradientDrawable().apply {
-                setColor(Color.WHITE)
-                cornerRadius = dp(24).toFloat()
-            }, null)
-            stateListAnimator = null
-            elevation = dp(8).toFloat()
             visibility = View.GONE
             setOnClickListener { finishReordering() }
         }
@@ -433,7 +427,11 @@ class MainActivity : Activity() {
         clearReorderViews()
         badgeLabels.clear()
         page.removeAllViews()
-        page.gravity = when (alignment) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
+        page.gravity = when (screen) {
+            Screen.HOME -> horizontalGravity()
+            Screen.DRAWER -> drawerGravity()
+            Screen.SETTINGS -> Gravity.LEFT
+        }
         when (screen) {
             Screen.HOME -> renderHome()
             Screen.DRAWER -> renderDrawer()
@@ -482,26 +480,38 @@ class MainActivity : Activity() {
         liveBatteryView = if (clockType > 0) batteryDate else null
         if (clockType == 0) header.addView(clockText)
         else {
-            val analogRow = LinearLayout(this).apply {
+            val clockOnRight = alignment == 2
+            val detailGravity = if (clockOnRight) Gravity.RIGHT else Gravity.LEFT
+            val clockRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL or horizontalGravity()
-                layoutParams = LinearLayout.LayoutParams(-1, -2)
+                gravity = Gravity.CENTER_VERTICAL
+                // Measure the face first so the details fit the remaining space in either order.
+                layoutDirection = if (clockOnRight) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             }
             val diameter = dp(clockTextSize().toInt() * 2)
             val face: View = if (clockType == 1) AnalogFace(this).apply { setColor(0xfff4f0f4.toInt()); setSeconds(showSeconds) }
             else ProgressFace(this).apply { setColor(0xfff4f0f4.toInt()); setSeconds(showSeconds) }
-            face.layoutParams = LinearLayout.LayoutParams(diameter, diameter)
             val side = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), 0, 0, 0)
-                gravity = horizontalGravity()
+                gravity = detailGravity
+                val gap = dp(14)
+                setPadding(if (clockOnRight) 0 else gap, 0, if (clockOnRight) gap else 0, 0)
             }
-            analogRow.addView(face)
-            analogRow.addView(side, LinearLayout.LayoutParams(0, -2, 1f))
-            if (isProgress) side.addView(clockText, LinearLayout.LayoutParams(-1, -2))
-            side.addView(date, LinearLayout.LayoutParams(-1, -2))
+            clockRow.addView(face, LinearLayout.LayoutParams(diameter, diameter))
+            clockRow.addView(side, LinearLayout.LayoutParams(-2, -2))
+            clockText.gravity = detailGravity
+            date.gravity = detailGravity
+            batteryDate.gravity = detailGravity
+            if (isProgress) side.addView(clockText, LinearLayout.LayoutParams(-2, -2))
+            side.addView(date, LinearLayout.LayoutParams(-2, -2))
             side.addView(batteryDate, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
-            header.addView(analogRow)
+            header.addView(clockRow, LinearLayout.LayoutParams(-2, -2).apply {
+                gravity = when (alignment) {
+                    1 -> Gravity.CENTER_HORIZONTAL
+                    2 -> Gravity.RIGHT
+                    else -> Gravity.LEFT
+                }
+            })
         }
         if (clockType == 0) header.addView(date)
         page.addView(header, LinearLayout.LayoutParams(-1, -2))
@@ -522,14 +532,14 @@ class MainActivity : Activity() {
         val addRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            layoutDirection = if (alignment == 2) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         }
         addMenuRow = addRow
         val toggle = text(if (addMenu) "×" else "●", max(24f, listTextSize()),
             alpha = if (activeMenu != null || openFolder != null) .5f else 1f).apply {
             minWidth = dp(48)
             minHeight = dp(48)
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or if (alignment == 2) Gravity.RIGHT else Gravity.LEFT
             contentDescription = if (addMenu) "Close add menu" else "Open add menu"
             setOnClickListener {
                 if (activeMenu != null || openFolder != null) closeTransient()
@@ -568,11 +578,13 @@ class MainActivity : Activity() {
             buttons.forEachIndexed { index, button ->
                 if (scale < 1f) button.setTextSize(TypedValue.COMPLEX_UNIT_PX, button.textSize * scale)
                 addRow.addView(button, LinearLayout.LayoutParams(-2, -2).apply {
-                    if (index > 0) leftMargin = gap
+                    if (index > 0) marginStart = gap
                 })
             }
         }
-        page.addView(addRow, LinearLayout.LayoutParams(-2, -2))
+        page.addView(addRow, LinearLayout.LayoutParams(-2, -2).apply {
+            if (alignment == 2) gravity = Gravity.RIGHT
+        })
         attachBackgroundClick()
     }
 
@@ -614,7 +626,7 @@ class MainActivity : Activity() {
             ) else listOf(
                 "Rename" to { renameItem(item) }, "Change app" to { chooseApp("Replace ${item.title}") { app -> item.packageName = app.packageName; item.title = app.label; saveState(); activeMenu = null; render() } }, "Remove" to { confirmRemove(item) }
             )
-            addMenuWithTween(horizontalActions(actions, dim = 1f))
+            addMenuWithTween(editActionButtons(actions))
         }
     }
 
@@ -644,7 +656,7 @@ class MainActivity : Activity() {
         row.setOnLongClickListener { if (!reordering) { activeMenu = id; addMenu = false; render() }; true }
         addHomeRow(row, label, folder, index)
         if (selected) {
-            addMenuWithTween(horizontalActions(listOf(
+            addMenuWithTween(editActionButtons(listOf(
                 "Rename" to { renameApp(app, folder) },
                 "Change app" to { chooseApp("Replace ${displayLabel(app)}") { replacement ->
                     folder.children[index] = replacement.packageName
@@ -894,8 +906,10 @@ class MainActivity : Activity() {
     }
 
     private fun drawerAppRow(label: CharSequence, alpha: Float = 1f, inset: Int = 0) =
-        text(label, listTextSize(), alpha, font = listFont).apply {
-            setPadding(inset, verticalRowPadding(), 0, verticalRowPadding())
+        text(label, listTextSize(drawerSize), alpha, font = drawerFont).apply {
+            val insetLeft = if (drawerAlignment == 2) 0 else inset
+            val insetRight = if (drawerAlignment == 2) inset else 0
+            setPadding(insetLeft, verticalRowPadding(), insetRight, verticalRowPadding())
             minHeight = dp(50)
             if (label is SpannableString) {
                 maxLines = 1
@@ -915,8 +929,9 @@ class MainActivity : Activity() {
             hint = "Search apps"
             setHintTextColor(0x99f5f2f5.toInt())
             setTextColor(0xfff5f2f5.toInt())
-            textSize = listTextSize()
-            typeface = typefaceFor(listFont)
+            textSize = listTextSize(drawerSize)
+            typeface = typefaceFor(drawerFont)
+            gravity = drawerGravity() or Gravity.CENTER_VERTICAL
             background = null
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -924,7 +939,7 @@ class MainActivity : Activity() {
             setText(drawerSearchQuery)
         }
         drawerSearch = search
-        page.addView(search)
+        page.addView(search, LinearLayout.LayoutParams(-1, -2))
         all.forEach { app ->
             val id = "drawer:${app.packageName}"
             val dim = when { activeMenu == id -> 1f; activeMenu != null -> .5f; else -> 1f }
@@ -938,19 +953,19 @@ class MainActivity : Activity() {
             page.addView(row)
             if (activeMenu == id) {
                 val uninstallable = app.packageName != packageName && (apps.firstOrNull { it.packageName == app.packageName }?.system == false)
-                val actionRow = horizontalActions(listOf(
+                val actionRow = editActionButtons(listOf(
                     "Info" to { openAppInfo(app) },
                     "Rename" to { renameApp(app) },
                     "Hide" to { hidden.add(app.packageName); saveState(); activeMenu = null; render() },
                     (if (uninstallable) "Uninstall" else "Uninstall") to { if (uninstallable) uninstallApp(app) else Toast.makeText(this, "This app is managed by the system", Toast.LENGTH_SHORT).show() }
-                ), dim = 1f, disabledIndex = if (uninstallable) -1 else 3)
+                ), disabledIndex = if (uninstallable) -1 else 3)
                 drawerActionRows[actionRow] = id
                 drawerFilterTargets.add(actionRow to searchNames)
                 addMenuWithTween(actionRow)
             }
         }
         val hiddenFolder = if (hidden.isNotEmpty()) {
-            val hiddenFolder = text(".hidden", listTextSize(), 1f, font = listFont).apply { setPadding(0, dp(18), 0, verticalRowPadding()); minHeight = dp(50) }
+            val hiddenFolder = text(".hidden", listTextSize(drawerSize), font = drawerFont).apply { setPadding(0, dp(18), 0, verticalRowPadding()); minHeight = dp(50) }
             hiddenFolder.setOnClickListener { activeMenu = if (activeMenu == "hidden:folder") null else "hidden:folder"; render() }
             page.addView(hiddenFolder)
             if (activeMenu == "hidden:folder" || activeMenu?.startsWith("hidden:") == true) hidden.forEach { pkg ->
@@ -965,7 +980,7 @@ class MainActivity : Activity() {
                 row.setOnLongClickListener { activeMenu = id; render(); true }
                 page.addView(row)
                 if (activeMenu == id) {
-                    val actionRow = horizontalActions(listOf("Show" to { hidden.remove(pkg); saveState(); activeMenu = null; render() }, "Info" to { openAppInfo(app) }), dim = 1f)
+                    val actionRow = editActionButtons(listOf("Show" to { hidden.remove(pkg); saveState(); activeMenu = null; render() }, "Info" to { openAppInfo(app) }))
                     drawerActionRows[actionRow] = id
                     drawerFilterTargets.add(actionRow to searchNames)
                     addMenuWithTween(actionRow)
@@ -1019,10 +1034,11 @@ class MainActivity : Activity() {
 
     private fun withNotificationDot(title: CharSequence): CharSequence =
         SpannableStringBuilder().apply {
-            if (alignment == 2) append("● ")
+            val rightAligned = (if (screen == Screen.DRAWER) drawerAlignment else alignment) == 2
+            if (rightAligned) append("● ")
             append(title)
-            if (alignment != 2) append(" ●")
-            val dot = if (alignment == 2) 0 else length - 1
+            if (!rightAligned) append(" ●")
+            val dot = if (rightAligned) 0 else length - 1
             setSpan(RelativeSizeSpan(.78f), dot, dot + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
 
@@ -1071,6 +1087,26 @@ class MainActivity : Activity() {
         if (settingsMenu == "listFont") fontChoices.forEach { optionRow(it, it == listFont, it) { listFont = it; settingsMenu = null; saveState(); render() } }
         setting("List Size", listOf("Smaller", "Normal", "Larger")[listSize]) { listSize = (listSize + 1) % 3; saveState(); render() }
         setting("Line Height", listOf("Tight", "Normal", "Loose")[lineHeight]) { lineHeight = (lineHeight + 1) % 3; saveState(); render() }
+        sectionLabel("App List")
+        setting("Align", listOf("Left", "Center", "Right")[drawerAlignment]) {
+            drawerAlignment = (drawerAlignment + 1) % 3
+            saveState()
+            render()
+        }
+        setting("Font", drawerFont) { toggleSettingsMenu("drawerFont") }
+        if (settingsMenu == "drawerFont") fontChoices.forEach { font ->
+            optionRow(font, font == drawerFont, font) {
+                drawerFont = font
+                settingsMenu = null
+                saveState()
+                render()
+            }
+        }
+        setting("Size", listOf("Smaller", "Normal", "Larger")[drawerSize]) {
+            drawerSize = (drawerSize + 1) % 3
+            saveState()
+            render()
+        }
         sectionLabel("Clock")
         setting("Clock Font", clockFont) { toggleSettingsMenu("clockFont") }
         if (settingsMenu == "clockFont") fontChoices.forEach { optionRow(it, it == clockFont, it) { clockFont = it; settingsMenu = null; saveState(); render() } }
@@ -1119,6 +1155,7 @@ class MainActivity : Activity() {
         }
         settingButton(setLauncherLabel) { requestHomeRole() }
         settingButton("Relaunch") { relaunch() }
+        settingButton("Reset") { confirmReset() }
         page.addView(View(this), LinearLayout.LayoutParams(1, dp(150)))
         attachBackgroundClick()
     }
@@ -1126,11 +1163,12 @@ class MainActivity : Activity() {
     private fun setting(label: String, value: String, click: () -> Unit): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(7), 0, dp(7)); minimumHeight = dp(48) }
         val key = text(label, settingsTextSize(), font = listFont).apply { isClickable = false; isFocusable = false }
-        val v = text(value, settingsTextSize(), 1f, font = listFont).apply { gravity = Gravity.END; isClickable = false; isFocusable = false }
+        val v = text(value, settingsTextSize(), 1f, font = listFont).apply { gravity = Gravity.RIGHT; isClickable = false; isFocusable = false }
         row.addView(key, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(v, LinearLayout.LayoutParams(-2, -2))
         val activeSubmenuRow = when (settingsMenu) {
             "theme" -> label == "Theme"
             "listFont" -> label == "List Font"
+            "drawerFont" -> label == "Font"
             "clockFont" -> label == "Clock Font"
             else -> false
         }
@@ -1153,7 +1191,7 @@ class MainActivity : Activity() {
     private fun optionRow(label: String, selected: Boolean, face: String = listFont, click: () -> Unit) {
         val row = text(if (selected) "$label  ✓" else label, settingsTextSize(), if (selected) 1f else .84f, font = face).apply { setPadding(dp(12), dp(9), 0, dp(9)); minHeight = dp(46) }
         row.setOnClickListener { click() }
-        if (settingsMenu == "listFont" || settingsMenu == "clockFont") addMenuWithTween(row) else page.addView(row)
+        if (settingsMenu == "listFont" || settingsMenu == "drawerFont" || settingsMenu == "clockFont") addMenuWithTween(row) else page.addView(row)
     }
 
     private fun sectionLabel(label: String) {
@@ -1167,11 +1205,23 @@ class MainActivity : Activity() {
 
     private fun settingButton(label: String, click: () -> Unit) {
         val enabled = settingsMenu == null
-        val button = text(label, settingsTextSize(), if (enabled) 1f else .22f, font = listFont).apply { setPadding(0, dp(12), 0, dp(12)); gravity = alignmentGravity(); minHeight = dp(50) }
+        val button = text(label, settingsTextSize(), if (enabled) 1f else .22f, font = listFont).apply { setPadding(0, dp(12), 0, dp(12)); minHeight = dp(50) }
         button.setOnClickListener { if (enabled) click() }; page.addView(button)
     }
 
     private fun toggleSettingsMenu(which: String) { settingsMenu = if (settingsMenu == which) null else which; activeMenu = null; render() }
+
+    private fun confirmReset() {
+        AlertDialog.Builder(this)
+            .setTitle("Reset Launcher?")
+            .setMessage("Restore the default home layout and settings? Folders, custom names, and the hidden app list will be cleared.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Reset") { _, _ ->
+                prefs.edit().clear().apply()
+                recreate()
+            }
+            .show()
+    }
 
     private fun relaunch() {
         if (isHomeRoleHeld()) {
@@ -1338,15 +1388,42 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun horizontalActions(items: List<Pair<String, () -> Unit>>, dim: Float = 1f, disabledIndex: Int = -1): LinearLayout {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = horizontalGravity(); setPadding(dp(12), dp(2), 0, dp(8)) }
-        items.forEachIndexed { index, pair ->
-            val disabled = index == disabledIndex
-            val action = text(pair.first, max(16f, listTextSize() - 1), if (disabled) .25f else dim, font = listFont).apply {
-                setPadding(dp(4), dp(6), dp(12), dp(6)); if (disabled) paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
-                setOnClickListener { if (!disabled) pair.second() }
+    private fun pillButton(label: String) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 16f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(Color.BLACK)
+        setPadding(dp(24), 0, dp(24), 0)
+        minWidth = 0
+        minHeight = dp(48)
+        background = RippleDrawable(ColorStateList.valueOf(0x26000000), GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(24).toFloat()
+        }, null)
+        stateListAnimator = null
+        elevation = dp(8).toFloat()
+    }
+
+    private fun editActionButtons(items: List<Pair<String, () -> Unit>>, disabledIndex: Int = -1): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = if (screen == Screen.DRAWER) drawerGravity() else horizontalGravity()
+            setPadding(dp(12), dp(4), dp(12), dp(8))
+            clipToPadding = false
+        }
+        items.forEachIndexed { index, (label, click) ->
+            val action = pillButton(label).apply {
+                setOnClickListener { click() }
+                if (index == disabledIndex) {
+                    isEnabled = false
+                    alpha = .25f
+                    paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+                }
             }
-            row.addView(action, LinearLayout.LayoutParams(-2, -2))
+            row.addView(action, LinearLayout.LayoutParams(-2, -2).apply {
+                if (index < items.lastIndex) bottomMargin = dp(8)
+            })
         }
         return row
     }
@@ -1480,11 +1557,25 @@ class MainActivity : Activity() {
     }
 
     private fun seedHome() {
-        val wanted = listOf("Phone", "Messages", "Camera", "Music", "Settings")
-        wanted.mapNotNull { name -> apps.firstOrNull { it.label.equals(name, true) } }.forEach { app -> home.add(HomeItem(newId(), displayLabel(app), app.packageName)) }
-        if (home.size < 3) apps.take(5).filter { app -> home.none { it.packageName == app.packageName } }.forEach { home.add(HomeItem(newId(), displayLabel(it), it.packageName)) }
-        val folderApps = listOf("Calendar", "Files", "Maps").mapNotNull { name -> apps.firstOrNull { it.label.contains(name, true) } }
-        if (folderApps.isNotEmpty()) home.add(3.coerceAtMost(home.size), HomeItem(newId(), "Work", null, folderApps.map { it.packageName }.toMutableList()))
+        val dialer = getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+        val messaging = Telephony.Sms.getDefaultSmsPackage(this)
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val browser = packageManager.resolveActivity(webIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName
+        val defaults = listOf(
+            "Settings" to "com.android.settings",
+            "Phone" to dialer,
+            "Messages" to messaging,
+            "Web" to browser
+        )
+        defaults.forEach { (title, pkg) ->
+            val app = apps.firstOrNull { it.packageName == pkg }
+                ?: apps.firstOrNull { it.label.equals(title, ignoreCase = true) }
+            if (app != null && home.none { it.packageName == app.packageName }) {
+                home.add(HomeItem(newId(), title, app.packageName))
+            }
+        }
         saveState()
     }
 
@@ -1494,6 +1585,9 @@ class MainActivity : Activity() {
         clockSize = prefs.getInt("clockSize", 1).coerceIn(0, 2); clockType = prefs.getInt("clockType", DEFAULT_CLOCK_TYPE).coerceIn(0, 2)
         use24Hour = prefs.getBoolean("use24Hour", true)
         motion = prefs.getInt("motion", 0).coerceIn(0, 2); listFont = prefs.getString("listFont", "System") ?: "System"; clockFont = prefs.getString("clockFont", "System") ?: "System"
+        drawerAlignment = prefs.getInt("drawerAlignment", alignment).coerceIn(0, 2)
+        drawerFont = prefs.getString("drawerFont", listFont) ?: listFont
+        drawerSize = prefs.getInt("drawerSize", listSize).coerceIn(0, 2)
         showSeconds = prefs.getBoolean("seconds", false); showStatusBar = prefs.getBoolean("statusBar", true); keyboardOnDrawer = prefs.getBoolean("keyboardOnDrawer", true); themeId = prefs.getString("theme", "dusk") ?: "dusk"
         swipeRight = prefs.getString("swipeRight", "").orEmpty()
         try {
@@ -1515,6 +1609,7 @@ class MainActivity : Activity() {
         val array = JSONArray()
         home.forEach { item -> array.put(JSONObject().put("id", item.id).put("title", item.title).put("package", item.packageName ?: "").put("children", JSONArray(item.children)).put("childTitles", JSONObject(item.childTitles))) }
         prefs.edit().putString("home", array.toString()).putString("hidden", JSONArray(hidden.toList()).toString())
+            .putInt("drawerAlignment", drawerAlignment).putString("drawerFont", drawerFont).putInt("drawerSize", drawerSize)
             .putInt("alignment", alignment).putInt("listSize", listSize).putInt("lineHeight", lineHeight).putInt("clockSize", clockSize).putInt("clockType", clockType).putBoolean("use24Hour", use24Hour).putInt("motion", motion)
             .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId).putString("swipeRight", swipeRight).apply()
     }
@@ -1549,7 +1644,11 @@ class MainActivity : Activity() {
     private fun currentTheme() = themes.firstOrNull { it.id == themeId } ?: themes.first()
     private fun displayLabel(app: Launchable) = prefs.getString("rename:${app.packageName}", null) ?: app.label
     private fun text(value: CharSequence, size: Float, alpha: Float = 1f, bold: Boolean = false, font: String = "System") = TextView(this).apply {
-        text = value; textSize = size; setTextColor(0xfff5f2f5.toInt()); this.alpha = alpha; includeFontPadding = false; gravity = alignmentGravity(); typeface = typefaceFor(font, bold); isClickable = true; isFocusable = true
+        text = value; textSize = size; setTextColor(0xfff5f2f5.toInt()); this.alpha = alpha; includeFontPadding = false; gravity = when (screen) {
+            Screen.HOME -> alignmentGravity()
+            Screen.DRAWER -> drawerGravity() or Gravity.CENTER_VERTICAL
+            Screen.SETTINGS -> Gravity.LEFT or Gravity.CENTER_VERTICAL
+        }; typeface = typefaceFor(font, bold); isClickable = true; isFocusable = true
     }
     private fun typefaceFor(name: String, bold: Boolean = false): Typeface {
         bundledFontFiles[name]?.let { fileName ->
@@ -1565,7 +1664,13 @@ class MainActivity : Activity() {
     }
     private fun alignmentGravity() = when (alignment) { 1 -> Gravity.CENTER; 2 -> Gravity.END; else -> Gravity.START }
     private fun horizontalGravity() = when (alignment) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
-    private fun listTextSize() = when (listSize) { 0 -> 21f; 2 -> 28f; else -> 24f }
+    private fun drawerGravity() = when (drawerAlignment) {
+        1 -> Gravity.CENTER_HORIZONTAL
+        2 -> Gravity.RIGHT
+        else -> Gravity.LEFT
+    }
+
+    private fun listTextSize(size: Int = listSize) = when (size) { 0 -> 21f; 2 -> 28f; else -> 24f }
     private fun settingsTextSize() = 21f
     private fun clockTextSize() = when (clockSize) { 0 -> 42f; 2 -> 74f; else -> 58f }
     private fun verticalRowPadding() = dp(when (lineHeight) { 0 -> 7; 2 -> 20; else -> 13 })
