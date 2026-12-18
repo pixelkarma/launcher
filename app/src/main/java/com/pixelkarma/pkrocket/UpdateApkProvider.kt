@@ -1,4 +1,4 @@
-package com.pixelkarma.launcher
+package com.pixelkarma.pkrocket
 
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -14,7 +14,7 @@ import java.io.FileNotFoundException
 /** Provides the verified APK to Android's installer through a temporary read grant. */
 class UpdateApkProvider : ContentProvider() {
     companion object {
-        private const val APK_NAME = "Launcher-update.apk"
+        private const val APK_NAME = "PkRocket-update.apk"
         private const val APK_TYPE = "application/vnd.android.package-archive"
 
         internal fun file(context: Context) = File(context.cacheDir, APK_NAME)

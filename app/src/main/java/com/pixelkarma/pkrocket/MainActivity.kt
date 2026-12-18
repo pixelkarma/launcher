@@ -1,4 +1,4 @@
-package com.pixelkarma.launcher
+package com.pixelkarma.pkrocket
 
 import android.animation.ValueAnimator
 import android.app.Activity
@@ -32,6 +32,7 @@ import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -103,6 +104,7 @@ class MainActivity : Activity() {
     private var addMenu = false
     private var alignment = 0
     private var drawerAlignment = 0
+    private var drawerSwipeFromLeft = false
     private var drawerFont = "System"
     private var drawerSize = 1
     private var listSize = 1
@@ -114,14 +116,13 @@ class MainActivity : Activity() {
     private var listFont = "System"
     private var clockFont = "System"
     private var showSeconds = false
-    private var showStatusBar = true
+    private var showStatusBar = false
     private var keyboardOnDrawer = true
     private var drawerKeyboardPending = false
     private var drawerKeyboardActive = false
     private var drawerSearchQuery = ""
     private var drawerSearch: EditText? = null
     private var themeId = "dusk"
-    private var swipeRight = ""
     private var reordering = false
     private val reorderRows = mutableListOf<ReorderRow>()
     private val pageLocation = IntArray(2)
@@ -162,10 +163,20 @@ class MainActivity : Activity() {
 
     private companion object {
         const val DEFAULT_CLOCK_TYPE = 2
+        const val RELEASES_URL = "https://github.com/pixelkarma/pkrocket/releases"
         const val UPDATE_INSTALL_REQUEST = 43
         const val DOWNLOADED_UPDATE_VERSION = "downloaded_update_version"
         val DRAWER_SEARCH_SEPARATORS = Regex("[^\\p{L}\\p{N}]+")
     }
+
+    private enum class HapticSetting(val label: String, val key: String) {
+        MENU("Menu slide down", "haptic_menu"),
+        APP_LIST("App List in and out", "haptic_app_list"),
+        LONG_PRESS("Long-press indicator", "haptic_long_press"),
+        BUTTONS("Button haptics", "haptic_buttons")
+    }
+
+    private data class HapticState(val drawerOpen: Boolean, val menu: String?, val editTarget: String?)
 
     private data class Launchable(val label: String, val packageName: String, val activity: String, val system: Boolean)
     private data class ReleaseInfo(val version: String, val apkName: String, val apkUrl: String, val sha256: String)
@@ -261,7 +272,7 @@ class MainActivity : Activity() {
         doneButton = pillButton("Done").apply {
             minWidth = dp(96)
             visibility = View.GONE
-            setOnClickListener { finishReordering() }
+            setOnLauncherClick { finishReordering() }
         }
         frame.addView(doneButton, FrameLayout.LayoutParams(-2, dp(48), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         frame.setOnApplyWindowInsetsListener { _, insets ->
@@ -347,18 +358,18 @@ class MainActivity : Activity() {
             pressY = event.rawY
             pressX = event.rawX
             val decor = window.decorView
-            var rightGestureInset = 0
+            var sideGestureInset = 0
             var bottomGestureInset = 0
             if (Build.VERSION.SDK_INT >= 29) {
                 @Suppress("DEPRECATION")
                 val gestures = decor.rootWindowInsets?.systemGestureInsets
-                rightGestureInset = gestures?.right ?: 0
+                sideGestureInset = if (drawerSwipeFromLeft) gestures?.left ?: 0 else gestures?.right ?: 0
                 bottomGestureInset = gestures?.bottom ?: 0
             }
             // Give the app a wide start area immediately inside Android's Back gesture.
-            val distanceFromRight = decor.width - event.x
-            pressedInDrawerSwipeArea = distanceFromRight >= rightGestureInset &&
-                distanceFromRight <= rightGestureInset + dp(112) &&
+            val distanceFromEdge = if (drawerSwipeFromLeft) event.x else decor.width - event.x
+            pressedInDrawerSwipeArea = distanceFromEdge >= sideGestureInset &&
+                distanceFromEdge <= sideGestureInset + dp(112) &&
                 event.y < decor.height - bottomGestureInset
         }
         if (screen == Screen.HOME && reordering) {
@@ -368,8 +379,10 @@ class MainActivity : Activity() {
             val dy = event.rawY - pressY
             val dx = event.rawX - pressX
             if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
-                if (dx < -dp(64) && pressedInDrawerSwipeArea) {
+                val swipedIntoDrawer = if (drawerSwipeFromLeft) dx > dp(64) else dx < -dp(64)
+                if (swipedIntoDrawer && pressedInDrawerSwipeArea) {
                     cancelChildTouch(event)
+                    playGestureHaptic(HapticSetting.APP_LIST, opening = true)
                     screen = Screen.DRAWER
                     drawerKeyboardPending = keyboardOnDrawer
                     openFolder = null
@@ -379,14 +392,6 @@ class MainActivity : Activity() {
                     render()
                     return true
                 }
-                if (dx > dp(80)) {
-                    val shortcut = apps.firstOrNull { it.packageName == swipeRight }
-                    if (shortcut != null) {
-                        cancelChildTouch(event)
-                        launch(shortcut)
-                        return true
-                    }
-                }
             }
             val slop = ViewConfiguration.get(this).scaledTouchSlop
             if (addMenu && kotlin.math.abs(dx) <= slop && kotlin.math.abs(dy) <= slop) {
@@ -395,7 +400,7 @@ class MainActivity : Activity() {
                 val y = event.rawY - pageLocation[1]
                 if (x < 0 || x >= addMenuRow.width || y < 0 || y >= addMenuRow.height) {
                     cancelChildTouch(event)
-                    closeTransient()
+                    hapticInteraction(tap = false) { closeTransient() }
                     return true
                 }
             }
@@ -410,7 +415,7 @@ class MainActivity : Activity() {
         cancel.recycle()
     }
 
-    override fun onBackPressed() {
+    override fun onBackPressed() = hapticInteraction(tap = false) {
         when {
             reordering -> finishReordering()
             settingsMenu != null -> { settingsMenu = null; render() }
@@ -471,7 +476,7 @@ class MainActivity : Activity() {
             isClickable = false
             isFocusable = false
         }
-        header.setOnLongClickListener {
+        header.setOnLauncherLongClick {
             if (!reordering) { screen = Screen.SETTINGS; activeMenu = null; settingsMenu = null; addMenu = false; render() }
             true
         }
@@ -541,7 +546,7 @@ class MainActivity : Activity() {
             minHeight = dp(48)
             gravity = Gravity.CENTER_VERTICAL or if (alignment == 2) Gravity.RIGHT else Gravity.LEFT
             contentDescription = if (addMenu) "Close add menu" else "Open add menu"
-            setOnClickListener {
+            setOnLauncherClick {
                 if (activeMenu != null || openFolder != null) closeTransient()
                 else {
                     addMenu = !addMenu
@@ -569,7 +574,7 @@ class MainActivity : Activity() {
                     minHeight = dp(48)
                     gravity = Gravity.CENTER_VERTICAL
                     isSingleLine = true
-                    setOnClickListener { action() }
+                    setOnLauncherClick { action() }
                 }
             }
             val available = page.width - dp(48) - gap * (buttons.size - 1)
@@ -607,7 +612,7 @@ class MainActivity : Activity() {
         item.packageName?.let { bindBadgeLabel(it, label, title) }
         val row = createHomeHitArea(label)
         row.alpha = dim
-        row.setOnClickListener {
+        row.setOnLauncherClick {
             if (reordering) {
                 if (item.folder) toggleFolder(item)
             } else if (activeMenu != null || addMenu) closeTransient()
@@ -615,7 +620,7 @@ class MainActivity : Activity() {
             else if (!item.folder) apps.firstOrNull { it.packageName == item.packageName }?.let(::launch)
             else toggleFolder(item)
         }
-        row.setOnLongClickListener {
+        row.setOnLauncherLongClick {
             if (screen == Screen.HOME && !reordering) { activeMenu = item.id; openFolder = null; addMenu = false; render() }
             true
         }
@@ -647,13 +652,13 @@ class MainActivity : Activity() {
         bindBadgeLabel(app.packageName, label, title)
         val row = createHomeHitArea(label)
         row.alpha = alpha
-        row.setOnClickListener {
-            if (reordering) return@setOnClickListener
+        row.setOnLauncherClick {
+            if (reordering) return@setOnLauncherClick
             if (activeMenu != null || addMenu) { activeMenu = null; render() }
             else if (alpha < 1f) { activeMenu = null; render() }
             else launch(app)
         }
-        row.setOnLongClickListener { if (!reordering) { activeMenu = id; addMenu = false; render() }; true }
+        row.setOnLauncherLongClick { if (!reordering) { activeMenu = id; addMenu = false; render() }; true }
         addHomeRow(row, label, folder, index)
         if (selected) {
             addMenuWithTween(editActionButtons(listOf(
@@ -948,8 +953,8 @@ class MainActivity : Activity() {
             val row = drawerAppRow(label, dim)
             bindBadgeLabel(app.packageName, row, label)
             drawerFilterTargets.add(row to searchNames)
-            row.setOnClickListener { if (activeMenu != null) { activeMenu = null; render() } else launch(app) }
-            row.setOnLongClickListener { activeMenu = id; render(); true }
+            row.setOnLauncherClick { if (activeMenu != null) { activeMenu = null; render() } else launch(app) }
+            row.setOnLauncherLongClick { activeMenu = id; render(); true }
             page.addView(row)
             if (activeMenu == id) {
                 val uninstallable = app.packageName != packageName && (apps.firstOrNull { it.packageName == app.packageName }?.system == false)
@@ -966,7 +971,7 @@ class MainActivity : Activity() {
         }
         val hiddenFolder = if (hidden.isNotEmpty()) {
             val hiddenFolder = text(".hidden", listTextSize(drawerSize), font = drawerFont).apply { setPadding(0, dp(18), 0, verticalRowPadding()); minHeight = dp(50) }
-            hiddenFolder.setOnClickListener { activeMenu = if (activeMenu == "hidden:folder") null else "hidden:folder"; render() }
+            hiddenFolder.setOnLauncherClick { activeMenu = if (activeMenu == "hidden:folder") null else "hidden:folder"; render() }
             page.addView(hiddenFolder)
             if (activeMenu == "hidden:folder" || activeMenu?.startsWith("hidden:") == true) hidden.forEach { pkg ->
                 val app = apps.firstOrNull { it.packageName == pkg } ?: return@forEach
@@ -976,8 +981,8 @@ class MainActivity : Activity() {
                 val row = drawerAppRow(label, inset = dp(10))
                 bindBadgeLabel(app.packageName, row, label)
                 drawerFilterTargets.add(row to searchNames)
-                row.setOnClickListener { if (activeMenu == id) { activeMenu = null; render() } else launch(app) }
-                row.setOnLongClickListener { activeMenu = id; render(); true }
+                row.setOnLauncherClick { if (activeMenu == id) { activeMenu = null; render() } else launch(app) }
+                row.setOnLauncherLongClick { activeMenu = id; render(); true }
                 page.addView(row)
                 if (activeMenu == id) {
                     val actionRow = editActionButtons(listOf("Show" to { hidden.remove(pkg); saveState(); activeMenu = null; render() }, "Info" to { openAppInfo(app) }))
@@ -1008,8 +1013,10 @@ class MainActivity : Activity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 drawerSearchQuery = s?.toString().orEmpty()
-                if (activeMenu != null) activeMenu = null
-                applyFilter()
+                hapticInteraction(tap = false) {
+                    activeMenu = null
+                    applyFilter()
+                }
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
@@ -1081,7 +1088,6 @@ class MainActivity : Activity() {
         if (notificationDotsEnabled && !NotificationDotsService.hasAccess(this)) {
             settingButton("Grant notification access") { requestBadgeAccess() }
         }
-        setting("Swipe right", swipeTargetLabel(swipeRight)) { chooseSwipeRightTarget() }
         sectionLabel("Menu")
         setting("List Font", listFont) { toggleSettingsMenu("listFont") }
         if (settingsMenu == "listFont") fontChoices.forEach { optionRow(it, it == listFont, it) { listFont = it; settingsMenu = null; saveState(); render() } }
@@ -1090,6 +1096,11 @@ class MainActivity : Activity() {
         sectionLabel("App List")
         setting("Align", listOf("Left", "Center", "Right")[drawerAlignment]) {
             drawerAlignment = (drawerAlignment + 1) % 3
+            saveState()
+            render()
+        }
+        setting("Swipe from", if (drawerSwipeFromLeft) "Left side" else "Right side") {
+            drawerSwipeFromLeft = !drawerSwipeFromLeft
             saveState()
             render()
         }
@@ -1128,8 +1139,8 @@ class MainActivity : Activity() {
                             if (themeId == theme.id) setStroke(dp(3), 0xfff6f3f5.toInt())
                         }
                         contentDescription = theme.name
-                        setOnClickListener { themeId = theme.id; if (theme.solid) motion = 0; backdrop.setTheme(theme, motion); saveState(); render() }
-                        setOnLongClickListener { Toast.makeText(this@MainActivity, theme.name, Toast.LENGTH_SHORT).show(); true }
+                        setOnLauncherClick { themeId = theme.id; if (theme.solid) motion = 0; backdrop.setTheme(theme, motion); saveState(); render() }
+                        setOnLauncherLongClick { Toast.makeText(this@MainActivity, theme.name, Toast.LENGTH_SHORT).show(); true }
                     }
                     row.addView(swatch, LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(10) })
                 }
@@ -1141,6 +1152,12 @@ class MainActivity : Activity() {
         setting("Background Motion", if (!motionEnabled) "None" else listOf("None", "Slow", "Fast")[motion]) {
             if (motionEnabled) { motion = (motion + 1) % 3; backdrop.setTheme(currentTheme(), motion); saveState(); render() }
         }.alpha = if (motionEnabled) 1f else .34f
+        sectionLabel("Haptics")
+        HapticSetting.values().forEach { setting ->
+            settingToggle(setting.label, prefs.getBoolean(setting.key, true)) { enabled ->
+                prefs.edit().putBoolean(setting.key, enabled).apply()
+            }
+        }
         sectionLabel("System")
         val updateLabel = when {
             updateChecking -> "Checking for updates…"
@@ -1149,7 +1166,7 @@ class MainActivity : Activity() {
         }
         setting(updateLabel, installedVersion) { onUpdateButtonTap() }
         val setLauncherLabel = when {
-            isHomeRoleHeld() -> "Launcher selected"
+            isHomeRoleHeld() -> "PkRocket selected"
             Build.VERSION.SDK_INT >= 29 -> "Set as launcher"
             else -> "Set launcher"
         }
@@ -1175,7 +1192,7 @@ class MainActivity : Activity() {
         val allowedDuringSubmenu = label == "Clock Seconds"
         val enabled = settingsMenu == null || activeSubmenuRow || allowedDuringSubmenu
         row.alpha = if (enabled) 1f else .22f
-        row.setOnClickListener { if (enabled) { if (settingsMenu != null && !activeSubmenuRow && !allowedDuringSubmenu) settingsMenu = null; click() } }
+        if (enabled) row.setOnLauncherClick { click() }
         page.addView(row); return row
     }
 
@@ -1184,13 +1201,20 @@ class MainActivity : Activity() {
         val enabled = settingsMenu == null || label == "Clock Seconds"
         row.alpha = if (enabled) 1f else .22f
         row.addView(text(label, settingsTextSize(), font = listFont).apply { isClickable = false; isFocusable = false }, LinearLayout.LayoutParams(0, -2, 1f))
-        val toggle = Switch(this).apply { isChecked = checked; isEnabled = enabled; buttonTintList = null; setOnCheckedChangeListener { _, state -> if (enabled) onChange(state) } }
-        row.addView(toggle); row.setOnClickListener { if (enabled) toggle.isChecked = !toggle.isChecked }; page.addView(row)
+        val toggle = Switch(this).apply {
+            isChecked = checked
+            isEnabled = enabled
+            buttonTintList = null
+            setOnCheckedChangeListener { _, state -> if (enabled) hapticInteraction { onChange(state) } }
+        }
+        row.addView(toggle)
+        row.setOnClickListener { if (enabled) toggle.isChecked = !toggle.isChecked }
+        page.addView(row)
     }
 
     private fun optionRow(label: String, selected: Boolean, face: String = listFont, click: () -> Unit) {
         val row = text(if (selected) "$label  ✓" else label, settingsTextSize(), if (selected) 1f else .84f, font = face).apply { setPadding(dp(12), dp(9), 0, dp(9)); minHeight = dp(46) }
-        row.setOnClickListener { click() }
+        row.setOnLauncherClick { click() }
         if (settingsMenu == "listFont" || settingsMenu == "drawerFont" || settingsMenu == "clockFont") addMenuWithTween(row) else page.addView(row)
     }
 
@@ -1206,17 +1230,19 @@ class MainActivity : Activity() {
     private fun settingButton(label: String, click: () -> Unit) {
         val enabled = settingsMenu == null
         val button = text(label, settingsTextSize(), if (enabled) 1f else .22f, font = listFont).apply { setPadding(0, dp(12), 0, dp(12)); minHeight = dp(50) }
-        button.setOnClickListener { if (enabled) click() }; page.addView(button)
+        if (enabled) button.setOnLauncherClick { click() }
+        page.addView(button)
     }
 
     private fun toggleSettingsMenu(which: String) { settingsMenu = if (settingsMenu == which) null else which; activeMenu = null; render() }
 
     private fun confirmReset() {
         AlertDialog.Builder(this)
-            .setTitle("Reset Launcher?")
+            .setTitle("Reset PkRocket?")
             .setMessage("Restore the default home layout and settings? Folders, custom names, and the hidden app list will be cleared.")
-            .setNegativeButton("Cancel", null)
+            .setLauncherCancelButton()
             .setPositiveButton("Reset") { _, _ ->
+                playHaptic(HapticSetting.BUTTONS, HapticFeedbackConstants.VIRTUAL_KEY)
                 prefs.edit().clear().apply()
                 recreate()
             }
@@ -1235,7 +1261,7 @@ class MainActivity : Activity() {
         if (updateChecking) return
         val release = updateAvailable
         if (release != null) {
-            val releasePage = Uri.parse("https://github.com/pixelkarma/launcher/releases/tag")
+            val releasePage = Uri.parse("$RELEASES_URL/tag")
                 .buildUpon().appendPath("v${release.version}").build()
             val browserIntent = Intent(Intent.ACTION_VIEW, releasePage).addCategory(Intent.CATEGORY_BROWSABLE)
             try {
@@ -1254,31 +1280,36 @@ class MainActivity : Activity() {
         render()
         updateExecutor.execute {
             try {
-                val connection = (URL("https://github.com/pixelkarma/launcher/releases/latest/download/update.json").openConnection() as HttpURLConnection).apply {
+                val connection = (URL("$RELEASES_URL/latest/download/update.json").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 15_000
-                    setRequestProperty("User-Agent", "Launcher")
+                    setRequestProperty("User-Agent", "PkRocket")
                 }
-                val release = connection.inputStream.bufferedReader().use { reader ->
-                    val json = JSONObject(reader.readText())
+                val json = try {
+                    connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+                } finally {
+                    connection.disconnect()
+                }
+                val version = json.getString("version")
+                val newer = compareVersions(version, installedVersion) > 0
+                val release = if (newer) {
                     val apkUrl = json.getString("apk_url")
-                    if (!apkUrl.startsWith("https://github.com/pixelkarma/launcher/releases/download/")) {
+                    if (!apkUrl.startsWith("$RELEASES_URL/download/")) {
                         throw IllegalStateException("The update manifest has an invalid APK link")
                     }
                     ReleaseInfo(
-                        json.getString("version"),
+                        version,
                         json.getString("apk_name"),
                         apkUrl,
                         json.getString("sha256")
                     )
-                }.also { connection.disconnect() }
-                val newer = compareVersions(release.version, installedVersion) > 0
+                } else null
                 runOnUiThread {
                     updateChecking = false
-                    updateAvailable = release.takeIf { newer }
+                    updateAvailable = release
                     Toast.makeText(
                         this,
-                        if (newer) "Version ${release.version} is available" else "You're up to date",
+                        if (release != null) "Version ${release.version} is available" else "You're up to date",
                         Toast.LENGTH_SHORT
                     ).show()
                     render()
@@ -1312,7 +1343,7 @@ class MainActivity : Activity() {
                 val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 20_000
                     readTimeout = 30_000
-                    setRequestProperty("User-Agent", "Launcher")
+                    setRequestProperty("User-Agent", "PkRocket")
                 }
                 try {
                     connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
@@ -1361,7 +1392,7 @@ class MainActivity : Activity() {
                 returningFromInstallSettings = true
                 render()
                 startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-                Toast.makeText(this, "Allow installs from Launcher, then return here", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Allow installs from PkRocket, then return here", Toast.LENGTH_LONG).show()
             } catch (_: ActivityNotFoundException) {
                 returningFromInstallSettings = false
                 Toast.makeText(this, "Install permission settings are unavailable", Toast.LENGTH_LONG).show()
@@ -1414,7 +1445,7 @@ class MainActivity : Activity() {
         }
         items.forEachIndexed { index, (label, click) ->
             val action = pillButton(label).apply {
-                setOnClickListener { click() }
+                setOnLauncherClick { click() }
                 if (index == disabledIndex) {
                     isEnabled = false
                     alpha = .25f
@@ -1428,10 +1459,69 @@ class MainActivity : Activity() {
         return row
     }
 
+    private fun hapticState(): HapticState {
+        val menu = when {
+            screen == Screen.SETTINGS -> "settings:${settingsMenu.orEmpty()}"
+            addMenu -> "add"
+            openFolder != null -> "folder:$openFolder"
+            activeMenu == "hidden:folder" -> "hidden"
+            else -> null
+        }
+        val editTarget = activeMenu?.takeUnless { it == "hidden:folder" }
+        return HapticState(screen == Screen.DRAWER, menu, editTarget)
+    }
+
+    private fun hapticInteraction(tap: Boolean = true, action: () -> Unit) {
+        val before = hapticState()
+        action()
+        val after = hapticState()
+        when {
+            before.drawerOpen != after.drawerOpen ->
+                playGestureHaptic(HapticSetting.APP_LIST, after.drawerOpen)
+            before.editTarget != after.editTarget ->
+                playHaptic(HapticSetting.LONG_PRESS, if (after.editTarget != null) {
+                    HapticFeedbackConstants.LONG_PRESS
+                } else HapticFeedbackConstants.CLOCK_TICK)
+            before.menu != after.menu ->
+                playGestureHaptic(HapticSetting.MENU, after.menu != null)
+            tap -> playHaptic(HapticSetting.BUTTONS, HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+    }
+
+    private fun View.setOnLauncherClick(tap: Boolean = true, action: () -> Unit) {
+        setOnClickListener { hapticInteraction(tap, action) }
+    }
+
+    private fun View.setOnLauncherLongClick(action: () -> Boolean) {
+        // View normally emits LONG_PRESS itself after a handled long click.
+        isHapticFeedbackEnabled = false
+        setOnLongClickListener {
+            var handled = false
+            hapticInteraction(tap = false) { handled = action() }
+            handled
+        }
+    }
+
+    private fun playGestureHaptic(setting: HapticSetting, opening: Boolean) {
+        val effect = if (Build.VERSION.SDK_INT >= 30) {
+            if (opening) HapticFeedbackConstants.GESTURE_START else HapticFeedbackConstants.GESTURE_END
+        } else {
+            if (opening) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.CLOCK_TICK
+        }
+        playHaptic(setting, effect)
+    }
+
+    private fun AlertDialog.Builder.setLauncherCancelButton() =
+        setNegativeButton("Cancel") { _, _ -> playHaptic(HapticSetting.BUTTONS, HapticFeedbackConstants.VIRTUAL_KEY) }
+
+    private fun playHaptic(setting: HapticSetting, effect: Int) {
+        if (prefs.getBoolean(setting.key, true)) window.decorView.performHapticFeedback(effect)
+    }
+
     private fun attachBackgroundClick() {
         // Taps on unused space dismiss inline menus and collapse open folders.
-        page.setOnClickListener {
-            if (reordering) return@setOnClickListener
+        page.setOnLauncherClick(tap = false) {
+            if (reordering) return@setOnLauncherClick
             if (activeMenu != null || addMenu || openFolder != null || settingsMenu != null) closeTransient()
             else if (screen == Screen.SETTINGS) { screen = Screen.HOME; render() }
         }
@@ -1458,38 +1548,50 @@ class MainActivity : Activity() {
 
     private fun addFolder() {
         val input = android.widget.EditText(this).apply { setText("Folder") }
-        AlertDialog.Builder(this).setTitle("New folder").setView(input).setNegativeButton("Cancel", null).setPositiveButton("Add") { _, _ ->
-            home.add(HomeItem(newId(), input.text.toString().ifBlank { "Folder" })); addMenu = false; saveState(); render()
+        AlertDialog.Builder(this).setTitle("New folder").setView(input).setLauncherCancelButton().setPositiveButton("Add") { _, _ ->
+            hapticInteraction {
+                home.add(HomeItem(newId(), input.text.toString().ifBlank { "Folder" }))
+                addMenu = false
+                saveState()
+                render()
+            }
         }.show()
     }
 
     private fun renameItem(item: HomeItem) {
         val input = android.widget.EditText(this).apply { setText(item.title); setSelection(text.length) }
-        AlertDialog.Builder(this).setTitle("Rename").setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ -> item.title = input.text.toString().ifBlank { item.title }; activeMenu = null; saveState(); render() }.show()
+        AlertDialog.Builder(this).setTitle("Rename").setView(input).setLauncherCancelButton().setPositiveButton("Save") { _, _ ->
+            hapticInteraction { item.title = input.text.toString().ifBlank { item.title }; activeMenu = null; saveState(); render() }
+        }.show()
     }
 
     private fun confirmRemove(item: HomeItem) {
-        AlertDialog.Builder(this).setMessage("Remove ${item.title} from the home list?").setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ -> home.remove(item); openFolder = null; activeMenu = null; saveState(); render() }.show()
+        AlertDialog.Builder(this).setMessage("Remove ${item.title} from the home list?").setLauncherCancelButton().setPositiveButton("Remove") { _, _ ->
+            hapticInteraction { home.remove(item); openFolder = null; activeMenu = null; saveState(); render() }
+        }.show()
     }
 
     private fun renameApp(app: Launchable, folder: HomeItem? = null) {
         val localTitle = folder?.childTitles?.get(app.packageName)
         val input = android.widget.EditText(this).apply { setText(localTitle ?: app.label); setSelection(text.length) }
-        AlertDialog.Builder(this).setTitle("Rename").setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
-            val title = input.text.toString()
-            if (localTitle != null) {
-                folder.childTitles[app.packageName] = title.ifBlank { app.label }
-                saveState()
-            } else {
-                prefs.edit().putString("rename:${app.packageName}", title).apply()
+        AlertDialog.Builder(this).setTitle("Rename").setView(input).setLauncherCancelButton().setPositiveButton("Save") { _, _ ->
+            hapticInteraction {
+                val title = input.text.toString()
+                if (localTitle != null) {
+                    folder.childTitles[app.packageName] = title.ifBlank { app.label }
+                    saveState()
+                } else {
+                    prefs.edit().putString("rename:${app.packageName}", title).apply()
+                }
+                activeMenu = null
+                render()
             }
-            activeMenu = null; render()
         }.show()
     }
 
     private fun chooseApp(title: String, selected: (Launchable) -> Unit) {
         if (apps.isEmpty()) { Toast.makeText(this, "No launchable apps found", Toast.LENGTH_SHORT).show(); return }
-        AlertDialog.Builder(this).setTitle(title).setItems(apps.map(::displayLabel).toTypedArray()) { _, which -> selected(apps[which]) }.setNegativeButton("Cancel", null).show()
+        AlertDialog.Builder(this).setTitle(title).setItems(apps.map(::displayLabel).toTypedArray()) { _, which -> hapticInteraction { selected(apps[which]) } }.setLauncherCancelButton().show()
     }
 
     private fun launch(app: Launchable) {
@@ -1505,22 +1607,6 @@ class MainActivity : Activity() {
     private fun uninstallApp(app: Launchable) {
         activeMenu = null
         try { startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.packageName}"))) } catch (_: Exception) { Toast.makeText(this, "Uninstall is unavailable", Toast.LENGTH_SHORT).show() }
-    }
-
-    private fun swipeTargetLabel(packageName: String): String =
-        apps.firstOrNull { it.packageName == packageName }?.let(::displayLabel) ?: "None"
-
-    private fun chooseSwipeRightTarget() {
-        val labels = (listOf("None") + apps.map(::displayLabel)).toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Swipe right")
-            .setItems(labels) { _, which ->
-                swipeRight = if (which == 0) "" else apps[which - 1].packageName
-                saveState()
-                render()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun requestHomeRole() {
@@ -1585,11 +1671,11 @@ class MainActivity : Activity() {
         clockSize = prefs.getInt("clockSize", 1).coerceIn(0, 2); clockType = prefs.getInt("clockType", DEFAULT_CLOCK_TYPE).coerceIn(0, 2)
         use24Hour = prefs.getBoolean("use24Hour", true)
         motion = prefs.getInt("motion", 0).coerceIn(0, 2); listFont = prefs.getString("listFont", "System") ?: "System"; clockFont = prefs.getString("clockFont", "System") ?: "System"
-        drawerAlignment = prefs.getInt("drawerAlignment", alignment).coerceIn(0, 2)
+        drawerAlignment = prefs.getInt("drawerAlignment", 0).coerceIn(0, 2)
+        drawerSwipeFromLeft = prefs.getBoolean("drawerSwipeFromLeft", false)
         drawerFont = prefs.getString("drawerFont", listFont) ?: listFont
         drawerSize = prefs.getInt("drawerSize", listSize).coerceIn(0, 2)
-        showSeconds = prefs.getBoolean("seconds", false); showStatusBar = prefs.getBoolean("statusBar", true); keyboardOnDrawer = prefs.getBoolean("keyboardOnDrawer", true); themeId = prefs.getString("theme", "dusk") ?: "dusk"
-        swipeRight = prefs.getString("swipeRight", "").orEmpty()
+        showSeconds = prefs.getBoolean("seconds", false); showStatusBar = prefs.getBoolean("statusBar", false); keyboardOnDrawer = prefs.getBoolean("keyboardOnDrawer", true); themeId = prefs.getString("theme", "dusk") ?: "dusk"
         try {
             val array = JSONArray(prefs.getString("home", "[]"))
             for (i in 0 until array.length()) {
@@ -1610,8 +1696,9 @@ class MainActivity : Activity() {
         home.forEach { item -> array.put(JSONObject().put("id", item.id).put("title", item.title).put("package", item.packageName ?: "").put("children", JSONArray(item.children)).put("childTitles", JSONObject(item.childTitles))) }
         prefs.edit().putString("home", array.toString()).putString("hidden", JSONArray(hidden.toList()).toString())
             .putInt("drawerAlignment", drawerAlignment).putString("drawerFont", drawerFont).putInt("drawerSize", drawerSize)
+            .putBoolean("drawerSwipeFromLeft", drawerSwipeFromLeft)
             .putInt("alignment", alignment).putInt("listSize", listSize).putInt("lineHeight", lineHeight).putInt("clockSize", clockSize).putInt("clockType", clockType).putBoolean("use24Hour", use24Hour).putInt("motion", motion)
-            .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId).putString("swipeRight", swipeRight).apply()
+            .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId).apply()
     }
 
     private fun refreshClockText() {

@@ -3,26 +3,26 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val launcherVersion = providers.gradleProperty("launcherVersion")
+val pkRocketVersion = providers.gradleProperty("pkRocketVersion")
     .orElse(file("../VERSION").readText().trim())
     .get()
-val launcherVersionParts = launcherVersion.split('.').map { it.toIntOrNull() }
-require(launcherVersionParts.size == 3 && launcherVersionParts.all { it != null }) {
+val pkRocketVersionParts = pkRocketVersion.split('.').map { it.toIntOrNull() }
+require(pkRocketVersionParts.size == 3 && pkRocketVersionParts.all { it != null }) {
     "VERSION must use MAJOR.MINOR.PATCH, for example 0.2.0"
 }
-val (launcherMajor, launcherMinor, launcherPatch) = launcherVersionParts.map { it!! }
-require(launcherMinor < 1000 && launcherPatch < 1000) { "MINOR and PATCH version numbers must be below 1000" }
+val (major, minor, patch) = pkRocketVersionParts.map { it!! }
+require(minor < 1000 && patch < 1000) { "MINOR and PATCH version numbers must be below 1000" }
 
 android {
-    namespace = "com.pixelkarma.launcher"
+    namespace = "com.pixelkarma.pkrocket"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.pixelkarma.launcher"
+        applicationId = "com.pixelkarma.pkrocket"
         minSdk = 24
         targetSdk = 35
-        versionCode = launcherMajor * 1_000_000 + launcherMinor * 1_000 + launcherPatch
-        versionName = launcherVersion
+        versionCode = major * 1_000_000 + minor * 1_000 + patch
+        versionName = pkRocketVersion
     }
 
     compileOptions {

@@ -71,21 +71,22 @@ finish() {
 }
 trap finish EXIT
 
-./gradlew -PlauncherVersion="$NEXT_VERSION" :app:assembleDebug
+./gradlew -PpkRocketVersion="$NEXT_VERSION" :app:assembleDebug
 
 OUTPUT_DIR="$ROOT_DIR/app/build/release"
 mkdir -p "$OUTPUT_DIR"
 APK_SOURCE="$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-APK_ASSET="$OUTPUT_DIR/Launcher-$TAG.apk"
+APK_NAME="PkRocket-$TAG.apk"
+APK_ASSET="$OUTPUT_DIR/$APK_NAME"
 cp "$APK_SOURCE" "$APK_ASSET"
-(cd "$OUTPUT_DIR" && shasum -a 256 "$(basename "$APK_ASSET")" > SHA256SUMS.txt)
+(cd "$OUTPUT_DIR" && shasum -a 256 "$APK_NAME" > SHA256SUMS.txt)
 APK_HASH="$(shasum -a 256 "$APK_ASSET" | cut -d ' ' -f 1)"
 UPDATE_MANIFEST="$OUTPUT_DIR/update.json"
 cat > "$UPDATE_MANIFEST" <<EOF
 {
   "version": "$NEXT_VERSION",
-  "apk_name": "Launcher-$TAG.apk",
-  "apk_url": "https://github.com/$REPOSITORY/releases/download/$TAG/Launcher-$TAG.apk",
+  "apk_name": "$APK_NAME",
+  "apk_url": "https://github.com/$REPOSITORY/releases/download/$TAG/$APK_NAME",
   "sha256": "$APK_HASH"
 }
 EOF
@@ -102,14 +103,14 @@ if git show-ref --verify --quiet "refs/tags/$TAG"; then
     [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$(git rev-parse HEAD)" ]] ||
         die "Local tag $TAG points to a different commit"
 else
-    git tag -a "$TAG" -m "Launcher $TAG"
+    git tag -a "$TAG" -m "PkRocket $TAG"
 fi
 git push --atomic origin "HEAD:refs/heads/$BRANCH" "refs/tags/$TAG"
 
 DRAFT="$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
 if [[ -z "$DRAFT" ]]; then
     gh release create "$TAG" --repo "$REPOSITORY" --verify-tag --draft \
-        --title "Launcher $TAG" --generate-notes
+        --title "PkRocket $TAG" --generate-notes
 else
     [[ "$DRAFT" == true ]] || die "Release $TAG is already published"
 fi

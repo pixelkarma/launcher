@@ -1,4 +1,4 @@
-package com.pixelkarma.launcher
+package com.pixelkarma.pkrocket
 
 import android.app.NotificationManager
 import android.content.ComponentName
