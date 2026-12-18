@@ -1076,10 +1076,6 @@ class MainActivity : Activity() {
         sectionLabel("General")
         setting("Align", listOf("Left", "Center", "Right")[alignment]) { alignment = (alignment + 1) % 3; saveState(); render() }
         settingToggle("Notifications bar", showStatusBar) { showStatusBar = it; saveState(); render() }
-        settingToggle("Keyboard on app list", keyboardOnDrawer) {
-            keyboardOnDrawer = it; saveState()
-            if (!it) hideDrawerKeyboard()
-        }
         settingToggle("Notification dots", notificationDotsEnabled) { enabled ->
             prefs.edit().putBoolean("notification_dots", enabled).apply()
             refreshNotificationDots()
@@ -1103,6 +1099,11 @@ class MainActivity : Activity() {
             drawerSwipeFromLeft = !drawerSwipeFromLeft
             saveState()
             render()
+        }
+        settingToggle("Auto-keyboard", keyboardOnDrawer) {
+            keyboardOnDrawer = it
+            saveState()
+            if (!it) hideDrawerKeyboard()
         }
         setting("Font", drawerFont) { toggleSettingsMenu("drawerFont") }
         if (settingsMenu == "drawerFont") fontChoices.forEach { font ->
