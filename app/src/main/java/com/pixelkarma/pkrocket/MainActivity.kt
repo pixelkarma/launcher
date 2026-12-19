@@ -79,6 +79,13 @@ class MainActivity : Activity() {
     private var bottomInset = 0
     private var glowAnimator: ValueAnimator? = null
     private val prefs by lazy { getSharedPreferences("launcher", MODE_PRIVATE) }
+    private val recoveryPrefs by lazy { getSharedPreferences("launcher_recovery", MODE_PRIVATE) }
+
+    private fun editSettings(change: android.content.SharedPreferences.Editor.() -> Unit) {
+        prefs.edit().also(change).apply()
+        recoveryPrefs.edit().also(change).apply()
+    }
+
     private val installedVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0" }
     private val ui = Handler(Looper.getMainLooper())
     private val updateExecutor = Executors.newSingleThreadExecutor()
@@ -165,7 +172,6 @@ class MainActivity : Activity() {
         const val DEFAULT_CLOCK_TYPE = 2
         const val RELEASES_URL = "https://github.com/pixelkarma/pkrocket/releases"
         const val UPDATE_INSTALL_REQUEST = 43
-        const val DOWNLOADED_UPDATE_VERSION = "downloaded_update_version"
         val DRAWER_SEARCH_SEPARATORS = Regex("[^\\p{L}\\p{N}]+")
     }
 
@@ -248,6 +254,9 @@ class MainActivity : Activity() {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
+        // Recover before seedHome can write defaults. Populate the backup on first upgrade.
+        prefs.restoreMissingFrom(recoveryPrefs)
+        recoveryPrefs.restoreMissingFrom(prefs)
         loadState()
         refreshApps()
         if (!prefs.contains("home")) seedHome()
@@ -596,15 +605,13 @@ class MainActivity : Activity() {
     private fun addHomeItem(item: HomeItem) {
         val selected = activeMenu == item.id
         val dim = when { reordering -> 1f; activeMenu != null && !selected -> .5f; openFolder != null && openFolder != item.id -> .5f; else -> 1f }
-        val title = if (item.folder) {
-            val name = item.title.trimEnd()
-            if (name.endsWith("…") || name.endsWith("...")) name else "$name…"
-        } else item.title
+        val emptyFolder = item.folder && item.children.isEmpty()
+        val title = if (item.folder) folderLabel(item.title, emptyFolder) else item.title
         val label = text(title, listTextSize(), font = listFont).apply {
             setPadding(dp(4), verticalRowPadding(), dp(4), verticalRowPadding())
             gravity = alignmentGravity()
             isSingleLine = true
-            if (item.folder) ellipsize = TextUtils.TruncateAt.END
+            if (item.folder) ellipsize = if (emptyFolder) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
             minHeight = dp(50)
             isClickable = false
             isFocusable = false
@@ -837,16 +844,14 @@ class MainActivity : Activity() {
         val lineY = if (before) target.view.top else target.view.bottom
         val childIndex = target.childIndex
         val movingFolder = source.childIndex == null && source.item.folder
-        // Keep the outer quarters available for reordering around closed folders.
-        val onClosedFolder = childIndex == null && target.item.folder && target.item.id != openFolder &&
-            y >= target.view.top + target.view.height * .25f && y < target.view.bottom - target.view.height * .25f
-        if (!movingFolder && (onClosedFolder || childIndex != null || (!before && target.item.id == openFolder))) {
+        if (!movingFolder && target.item.folder) {
             val folder = target.item
-            val packageName = source.childIndex?.let { source.item.children[it] } ?: source.item.packageName
-            if ((source.childIndex == null || source.item !== folder) && packageName in folder.children) return null
-            if (onClosedFolder) return DropPosition(folder, folder.children.size, lineY, target.label)
-            val index = if (childIndex == null) 0 else childIndex + if (before) 0 else 1
-            return DropPosition(folder, index, lineY)
+            val fraction = (y - target.view.top) / target.view.height
+            folderDrop(childIndex, folder.children.size, folder.id == openFolder, fraction)?.let { drop ->
+                val packageName = source.childIndex?.let { source.item.children[it] } ?: source.item.packageName
+                if ((source.childIndex == null || source.item !== folder) && packageName in folder.children) return null
+                return DropPosition(folder, drop.index, lineY, if (drop.highlightName) target.label else null)
+            }
         }
         val after = !before || childIndex != null
         val rootIndex = home.indexOf(target.item) + if (after) 1 else 0
@@ -1087,7 +1092,7 @@ class MainActivity : Activity() {
         setting("Align", listOf("Left", "Center", "Right")[alignment]) { alignment = (alignment + 1) % 3; saveState(); render() }
         settingToggle("Notifications bar", showStatusBar) { showStatusBar = it; saveState(); render() }
         settingToggle("Notification dots", notificationDotsEnabled) { enabled ->
-            prefs.edit().putBoolean("notification_dots", enabled).apply()
+            editSettings { putBoolean("notification_dots", enabled) }
             refreshNotificationDots()
             render()
         }
@@ -1166,7 +1171,7 @@ class MainActivity : Activity() {
         sectionLabel("Haptics")
         HapticSetting.values().forEach { setting ->
             settingToggle(setting.label, prefs.getBoolean(setting.key, true)) { enabled ->
-                prefs.edit().putBoolean(setting.key, enabled).apply()
+                editSettings { putBoolean(setting.key, enabled) }
             }
         }
         sectionLabel("System")
@@ -1254,7 +1259,7 @@ class MainActivity : Activity() {
             .setLauncherCancelButton()
             .setPositiveButton("Reset") { _, _ ->
                 playHaptic(HapticSetting.BUTTONS, HapticFeedbackConstants.VIRTUAL_KEY)
-                prefs.edit().clear().apply()
+                editSettings { clear() }
                 recreate()
             }
             .show()
@@ -1592,7 +1597,7 @@ class MainActivity : Activity() {
                     folder.childTitles[app.packageName] = title.ifBlank { app.label }
                     saveState()
                 } else {
-                    prefs.edit().putString("rename:${app.packageName}", title).apply()
+                    editSettings { putString("rename:${app.packageName}", title) }
                 }
                 activeMenu = null
                 render()
@@ -1705,11 +1710,13 @@ class MainActivity : Activity() {
     private fun saveState() {
         val array = JSONArray()
         home.forEach { item -> array.put(JSONObject().put("id", item.id).put("title", item.title).put("package", item.packageName ?: "").put("children", JSONArray(item.children)).put("childTitles", JSONObject(item.childTitles))) }
-        prefs.edit().putString("home", array.toString()).putString("hidden", JSONArray(hidden.toList()).toString())
-            .putInt("drawerAlignment", drawerAlignment).putString("drawerFont", drawerFont).putInt("drawerSize", drawerSize)
-            .putBoolean("drawerSwipeFromLeft", drawerSwipeFromLeft)
-            .putInt("alignment", alignment).putInt("listSize", listSize).putInt("lineHeight", lineHeight).putInt("clockSize", clockSize).putInt("clockType", clockType).putBoolean("use24Hour", use24Hour).putInt("motion", motion)
-            .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId).apply()
+        editSettings {
+            putString("home", array.toString()).putString("hidden", JSONArray(hidden.toList()).toString())
+                .putInt("drawerAlignment", drawerAlignment).putString("drawerFont", drawerFont).putInt("drawerSize", drawerSize)
+                .putBoolean("drawerSwipeFromLeft", drawerSwipeFromLeft)
+                .putInt("alignment", alignment).putInt("listSize", listSize).putInt("lineHeight", lineHeight).putInt("clockSize", clockSize).putInt("clockType", clockType).putBoolean("use24Hour", use24Hour).putInt("motion", motion)
+                .putString("listFont", listFont).putString("clockFont", clockFont).putBoolean("seconds", showSeconds).putBoolean("statusBar", showStatusBar).putBoolean("keyboardOnDrawer", keyboardOnDrawer).putString("theme", themeId)
+        }
     }
 
     private fun refreshClockText() {

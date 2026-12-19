@@ -71,11 +71,24 @@ finish() {
 }
 trap finish EXIT
 
+# Keep releases installable over existing copies without an uninstall.
+if [[ -f "$ROOT_DIR/.android-user/debug.keystore" ]]; then
+    export ANDROID_USER_HOME="$ROOT_DIR/.android-user"
+fi
 ./gradlew -PpkRocketVersion="$NEXT_VERSION" :app:assembleDebug
 
 OUTPUT_DIR="$ROOT_DIR/app/build/release"
 mkdir -p "$OUTPUT_DIR"
 APK_SOURCE="$ROOT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+SDK_DIR="$(sed -n 's/^sdk.dir=//p' local.properties 2>/dev/null || true)"
+SDK_DIR="${SDK_DIR:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}}"
+BUILD_TOOLS="$SDK_DIR/build-tools/35.0.0"
+EXPECTED_CERT="f5a3a00164de0b4d925f80a4a21bc4b0d2f2e1d23f4dccfd53e6511aecbb8c78"
+CERT="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK_SOURCE" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+[[ "$CERT" == "$EXPECTED_CERT" ]] || die "APK signing certificate differs from the installed PkRocket releases"
+PACKAGE="$("$BUILD_TOOLS/aapt" dump badging "$APK_SOURCE" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+[[ "$PACKAGE" == com.pixelkarma.pkrocket ]] || die "APK package ID changed"
+
 APK_NAME="PkRocket-$TAG.apk"
 APK_ASSET="$OUTPUT_DIR/$APK_NAME"
 cp "$APK_SOURCE" "$APK_ASSET"
